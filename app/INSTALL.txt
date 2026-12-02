@@ -1,0 +1,51 @@
+NUMI CLONE - HOW TO INSTALL AND USE
+===================================
+
+Where the app is
+----------------
+Inside this "app" folder there is a ready-to-use application called
+
+    Numi Clone.app
+
+It is a normal macOS app: double-click it to calculate. It is deliberately
+named "Numi Clone" so that it can never replace the original Numi in your
+Applications folder.
+
+Put it in Applications
+----------------------
+Either:
+
+  * Drag "Numi Clone.app" onto your Applications folder in Finder, or
+  * Double-click "install.command". It copies the app to Applications and
+    opens it for you.
+
+If macOS says the app is from an unidentified developer, right-click it and
+choose Open once. The build is signed locally (ad-hoc), not notarized.
+
+Using it
+--------
+Just type; every line calculates as you go.
+
+    76.25+85+76+61+42          shows 340.25 on the right
+    24mm in inches             shows 0.9449 "
+    x = 5                      stores x
+    y = 2                      stores y
+    x+y                        shows 7
+
+A line containing "sum" (or "total") adds the results above it until a blank
+line. "average" / "avg" does the same and divides by the count. The bottom
+strip always shows the total for the whole document.
+
+Click the arrow at the bottom right to copy the total. The menu button at the
+top right changes the number of decimal places, copies the whole document or
+clears it.
+
+Other things it understands: + - * / ^, parentheses, percentages
+("20% of 30", "100 - 10%"), the sum/avg/prev keywords, square and cube roots,
+and conversions between length, area, volume, mass, time, data, angle,
+temperature and speed units.
+
+Rebuilding after a change
+-------------------------
+Run "make-app.sh" in this folder. It compiles the Rust program and rebuilds
+"Numi Clone.app" here. "install.command" will install the fresh copy.

@@ -1,0 +1,35 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Rust build output
+app/target/
+target/
+
+# Packaged application bundles
+*.app/
+
+# Generated screenshots and local build notes
+app/shots/
+build-activity.log
+
+# Downloaded/reference binaries
+checks/cli/
+
+# Craft Anything working state (not part of the app source)
+checks/
+capture/
+inbox/
+pinned/
+investigation.cany/
+attachments/
+craft.json
+feed.json
+usage.json
+
+# Editor / OS noise
+*.swp
+*~
+.idea/
+.vscode/
