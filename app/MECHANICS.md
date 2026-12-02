@@ -37,6 +37,16 @@ arm64 NumiUI framework (SHA-256 `1c6547…50032`) were opened with
 `native_function_pseudocode`. The framework's `__TEXT` was also read with
 `native_function_disassemble` so the decimal literals can be named.
 
+This pass re-opened both binaries and re-read the category builders and the
+calculator path: `0x47478` (units initialization), `0x47b78` (length),
+`0x4b0a4` (area), `0x4c374` (volume), `0x4e5b8` (data), `0x4fa8c`
+(temperature), `0x50d88` (time), `0x5297c` (weight), `0x548d0` (percent),
+`0x447d8` (percent operations), `0x43b6c` (date tokens), `0x54c8c` (date
+unit), `0x96c40` (number formatter), `0x570ec`/`0x57b24`/`0x5b74c`
+(calculation and grand total); and in the app `0x10000f738` (tool-tips),
+`0x100010a64` (bottom strip), `0x10000d790` (Preferences window),
+`0x100008608` (sample document) and `0x10000cccc` (context menu).
+
 The unit factors are **not** stored as double constants. Each one is a Swift
 small-string literal such as `"0.0254"` assembled by a `mov`/`movk` pair and
 passed to a Decimal initialiser (`sub_e4034` → `sub_e7ee0`). The addresses
@@ -56,9 +66,10 @@ offsets are not valid and have been removed.
 | `sub_47478` | `0x47478` | “Units initialization”. Calls the category builders in this order: `0x47b78` length, `0x4b0a4` area, `0x4c374` volume, `0x4e5b8` data, `0x4fa8c` temperature, `0x50600` angle, `0x50d88` time, `0x5297c` weight, `0x548d0` percent, `0x54c8c` dates. |
 | `sub_47b78` | `0x47b78` | Length table. The literal is built and passed at these sites: `"0.0254"` `0x4808c` (inch), `"0.3048"` `0x48468` (foot), `"0.9144"` `0x48848` (yard), `"1609.344"` `0x48c28` (mile), `"0.00035277777"` `0x4901c` (point), `"185.3184"` `0x493ec` (cable), `"4828.032"` `0x497bc` (league), `"201.168"` `0x49b90` (furlong), `"1853.184"` `0x49f6c` (nautical mile), `"20.1168"` `0x4a358` (chain). |
 | `sub_4b0a4` | `0x4b0a4` | Area table: `"4046.86"` `0x4b42c` (acre), `"10000"` `0x4b810` (hectare), `"100"` `0x4bbe0` (are), `"3.306"` `0x4bfa4` (ping). |
-| `sub_4c374` | `0x4c374` | Volume table, all in cubic metres: `"0.001"` `0x4c72c` (litre), `"0.000236588237"` `0x4ccb0` (cup), `"0.000946352946"` `0x4d08c` (quart), `"0.000473176473"` `0x4d468` (pint), `"0.00378541178"` `0x4d844` (gallon), `"0.0000147867648"` `0x4dc18` (tablespoon). The teaspoon literal `0.00000492892159` was not in the captured disassembly window; its value is pinned by the reference engine (`1 teaspoon in m³` = `0.00000492892159 m³`). |
+| `sub_4c374` | `0x4c374` | Volume table, all in cubic metres: `"0.001"` `0x4c72c` (litre), `"0.000236588237"` `0x4ccb0` (cup), `"0.000946352946"` `0x4d08c` (quart), `"0.000473176473"` `0x4d468` (pint), `"0.00378541178"` `0x4d844` (gallon), `"0.0000147867648"` `0x4dc18` (tablespoon), `"0.00000492892159"` (teaspoon) — the teaspoon literal is a plain `__cstring` at `0xfefb0`, and the function's `strings` list carries it directly. This pass also read its name table: `c.i.`, `CI`, `cui` and `cu inch` are the four spellings of the cubic inch, and `cc`/`ccm` are cubic centimetres. |
 | `sub_50d88` | `0x50d88` | Time table. Month and year are built from 30 and 365 **weeks**, not days: the engine answers `1 month in days` = `210 day`, `1 year in days` = `2555 day`, `1 year in months` = `12.166666667 mon.`. |
 | `sub_5297c` | `0x5297c` | Weight table, built in grams. Literals: `"0.2"` `0x535a8` (carat), `"453.59237"` `0x5397c` (pound), `"28.349523125"` `0x54120` (ounce), `"6350.29318"` `0x544f0` (stone), `"100000"` `0x53d44` (centner), `"1000000"` `0x52ef4` (tonne). |
+| `sub_4e5b8` | `0x4e5b8` | Data table. It builds a bit (`b`) and a byte (`B`) and composes the SI/IEC prefix tables. The spelling is case-sensitive: `Data.strings` has `bit,bits,b` and `byte,bytes,B`, while `SIPrefixes.strings` has kilo `k` but mega `M`, giga `G`, tera `T`. Therefore `kb` is a kilobit (1000 b) and `kB` a kilobyte (8000 b); `Mb` is a megabit (125000 B) and `MB` a megabyte (1000000 B). The reference CLI returns exactly these values at `-p 9`. |
 | `sub_43b6c` | `0x43b6c` | Date token registry. Its key strings are `yesterday.variants`, `tomorrow.variants`, `local_time.variants`, `current_time.variants`; it also builds the date-token evaluator objects. It does **not** contain the strings `sum.variants`, `avg.variants` or `prev.variants`; those live in `Operations.strings` and their exact registration function was not isolated in this pass. |
 | `sub_447d8` | `0x447d8` | Percent registry. Key strings: `conversion.variants`, `multiply.variants`, `percent_of.variants`, `percent_on.variants`, `percent_off.variants`, `as_a_percent_of.variants`, `as_a_percent_off.variants`, `as_a_percent_on.variants`, `percent_of_what_is.variants`, `percent_off_what_is.variants`, `percent_on_what_is.variants`. It constructs the `Percent*`, `AsAPercent*` and `PercentageAddition/Multiplication/SubtractionOperation` objects. |
 | `sub_46be4` | `0x46be4` | Scale registry. Key strings: `million.variants`, `thousand.variants`, `billion.variants`. With `Scales.strings`: thousand = 10³, million = 10⁶, billion = 10⁹. |
@@ -80,9 +91,9 @@ pinned with the reference engine at `-p 9`/`-p 15`.
 | --- | --- |
 | `0x47478` | `sub_47478` — “Units initialization”. Builds the unit manager and calls the category builders below, in this order: length, area, volume, data, temperature, angle, time, weight, percent, dates. |
 | `0x47b78` | Length table. Builds `meter` (format `m`), `inch` (`″`), `mile` (`mi.`), `foot` (`ft`), `yard` (`yd`), `point` (`pt`), `cable`, `league`, `furlong`, `nautical_mile` (`n.m.`) and `chain`. The inch factor `0.0254` is built in this function. |
-| `0x4b0a4` | Area table: `ping` (`píng`), `acre`, `hectare` (`ha`), `are` (`a`), plus squared length units formatted with `%@²`. |
-| `0x4c374` | Volume table, based on the cubic metre: `litre` (`L`, 0.001 m³), `cup`, `tablespoon` (`tbsp.`), `teaspoon` (`tsp.`), `quart` (`qt.`), `pint`, `gallon` (`gal.`), cubic inch (`c.i.`, `CI`, `cui`, `cu inch`), cubic centimetre (`cc`, `ccm`); cubic length units formatted `%@³`. |
-| `0x4e5b8` | Data table: `bit` (`b`) and `byte` (`B`), with SI and IEC prefix tables. |
+| `0x4b0a4` | Area table: `ping` (variants `ping,píng,pings,píngs`; format `píng`), `acre`, `hectare` (`ha`), `are` (`a`), plus squared length units formatted with `%@²`. |
+| `0x4c374` | Volume table, based on the cubic metre: `litre` (`L`, 0.001 m³), `cup` (0.000236588237), `tablespoon` (`tbsp.`, 0.0000147867648), `teaspoon` (`tsp.`, 0.00000492892159), `quart` (`qt.`, 0.000946352946), `pint` (0.000473176473), `gallon` (`gal.`, 0.00378541178), cubic inch (`c.i.`, `CI`, `cui`, `cu inch`), cubic centimetre (`cc`, `ccm`); cubic length units formatted `%@³`. |
+| `0x4e5b8` | Data table: `bit` (`b`) and `byte` (`B`), with SI and IEC prefix tables. Prefix + symbol is case-sensitive, so `kb` = 1000 bits while `kB` = 1000 bytes (8000 bits), and `Mb` = 10⁶ bits while `MB` = 10⁶ bytes. |
 | `0x4fa8c` | Temperature table. Builds Celsius, Fahrenheit and Kelvin and wires the converter objects used by `sub_b2b44`, `sub_b2b68`, `sub_b3e30`, `sub_b3e54`. |
 | `0x50600` | Angle table: `radian` (`rad`) and `degree` (`°`, also `arcdegree`). |
 | `0x50d88` | Time table: `second` … `year`. |
@@ -264,7 +275,13 @@ Temperature uses a non-zero offset; every other implemented unit has
 - `in`, `into`, `to`, `as`: convert the left value to the named target unit.
   An unknown target (including a currency) leaves the value unchanged.
 - Case-sensitive catalogue symbols are kept: `B` is byte while `b` is bit;
-  `CD` is carat; `T.` is tablespoon while `t.` is teaspoon.
+  `CD` is carat; `T.` is tablespoon while `t.` is teaspoon. Data prefixes
+  follow the same rule, because the prefix table uses `k` for kilo but `M`,
+  `G`, `T` for the larger prefixes: `1 kb in bits` = `1000 b`, `1 kB in bits`
+  = `8000 b`, `1 Mb in bytes` = `125000 B`, `1 MB in bytes` = `1000000 B`.
+- The dotted cubic-inch spelling `c.i.` is kept together by the tokenizer, so
+  it reaches the volume table instead of being split into `c` (Celsius) and
+  `i`; `CI`, `cui` and `cu inch` are accepted too.
 
 ## Unit catalogue (exact English names)
 
@@ -277,10 +294,10 @@ clone does not accept invented units such as `mil`, `hand`, `rod`, `barrel`,
 
 | Dimension | Units and output formats |
 | --- | --- |
-| Length (`0x47b78`) | metre `m`; inch `″`; mile `mi.`; foot `ft`; yard `yd`; point `pt`; cable; league; furlong; nautical mile `n.m.`; chain |
-| Area (`0x4b0a4`) | ping `píng`; acre; hectare `ha`; are `a`; any length squared, format `%@²` |
-| Volume (`0x4c374`) | litre `L`; cup; tablespoon `tbsp.`; teaspoon `tsp.`; quart `qt.`; pint; gallon `gal.`; cubic inch; cubic centimetre `cc`; any length cubed, format `%@³` |
-| Data (`0x4e5b8`) | bit `b`; byte `B`; SI prefixes (kB, MB, GB, TB…) and IEC prefixes (KiB, MiB, GiB…) |
+| Length (`0x47b78`) | metre `m` (`meter,metre,metres,meters,m`); inch `″` (`inches,inch,″`); mile `mi.` (`mile,miles,mi,mi.`); foot `ft` (`foot,foots,ft,ft.,feet,feets`); yard `yd` (`yard,yards,yd,yd.`); point `pt` (`point,points,pt,pt.`); cable; league; furlong; nautical mile `n.m.` (`nmi,nautical mile,nautical miles,n.m.`); chain |
+| Area (`0x4b0a4`) | ping `píng` (`ping,píng,pings,píngs`); acre; hectare `ha`; are `a`; any length squared, format `%@²` |
+| Volume (`0x4c374`) | litre `L` (`litre,litres,liter,liters,l,L`); cup; tablespoon `tbsp.`; teaspoon `tsp.`; quart `qt.`; pint; gallon `gal.`; cubic inch (`c.i.`, `CI`, `cui`, `cu inch`); cubic centimetre (`cc`, `ccm`); any length cubed, format `%@³` |
+| Data (`0x4e5b8`) | bit `b` (`bit,bits,b`); byte `B` (`byte,bytes,B`); SI prefixes with the spelled symbol (`k`, `M`, `G`, `T`…) and IEC prefixes (`Ki`, `Mi`, `Gi`…) |
 | Temperature (`0x4fa8c`) | Celsius `°C` (`C`, `celsius`); Fahrenheit `°F` (`F`, `fahrenheit`, `fahrenheits`); Kelvin `K` |
 | Angle (`0x50600`) | radian `rad`; degree `°` (`degree`, `degrees`, `arcdegree`) |
 | Time (`0x50d88`) | second `s`; minute `min`; hour `h`; day `day`; week `w`; month `mon.`; year `yr` |
@@ -323,7 +340,7 @@ All factors below are the ordinary exact definitions. The ones marked
 | Volume | US pint | 0.000473176473 m³ | literal at `0x4d468` |
 | Volume | US cup | 0.000236588237 m³ | literal at `0x4ccb0`; `1 cup in L` = 0.236588237 |
 | Volume | tablespoon | 0.0000147867648 m³ | literal at `0x4dc18`; `1 tablespoon in mL` = 14.7867648 |
-| Volume | teaspoon | 0.00000492892159 m³ | value pinned by the reference engine; `1 teaspoon in m³` = 0.00000492892159 |
+| Volume | teaspoon | 0.00000492892159 m³ | literal `"0.00000492892159"` at the `__cstring` address `0xfefb0`, read from `0x4c374`'s string list; `1 teaspoon in m³` = 0.00000492892159 |
 | Volume | cubic inch | 0.000016387064 m³ | `0.0254³`; `1 cubic inch in L` = 0.016387064 |
 | Time | second | 1 s | base |
 | Time | minute | 60 s | `1 hour in minutes` |
@@ -332,10 +349,11 @@ All factors below are the ordinary exact definitions. The ones marked
 | Time | week | 604800 s | definition |
 | Time | month | 18144000 s (30 weeks = 210 days) | original Time table multiplies the day count by the week factor; `1 month in days` = 210 |
 | Time | year | 220752000 s (365 weeks = 2555 days) | original Time table bug; `1 year in days` = 2555 |
-| Data | byte | 1 B | base |
-| Data | bit | 0.125 B | `1 byte in bits` = 8 |
-| Data | kB / MB / GB / TB | 1000ⁿ B | wiki: multiples of 1000 |
-| Data | KiB / MiB / GiB | 1024ⁿ B | wiki: kibibytes |
+| Data | byte | 1 B | base (`Data.strings`: `byte,bytes,B`) |
+| Data | bit | 0.125 B | `1 byte in bits` = 8 (`Data.strings`: `bit,bits,b`) |
+| Data | kB / MB / GB / TB | 1000ⁿ B | prefix symbols `k`/`M`/`G`/`T` + `B`; `1 kB in bits` = 8000 |
+| Data | kb / Mb / Gb / Tb | 1000ⁿ bits | prefix symbols + `b`; `1 kb in bits` = 1000, `1 Mb in bytes` = 125000 |
+| Data | KiB / MiB / GiB | 1024ⁿ B | IEC prefixes `Ki`/`Mi`/`Gi` + `B` |
 | Area | square metre | 1 m² | base |
 | Area | acre | 4046.86 m² | literal `"4046.86"` at `0x4b42c`; `1 acre in m²` = 4046.86 |
 | Area | hectare | 10000 m² | literal `"10000"` at `0x4b810`; `1 hectare in acres` = 2.471051630 |

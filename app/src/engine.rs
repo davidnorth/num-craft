@@ -218,6 +218,18 @@ fn tokenize(input: &str) -> Vec<Token> {
             }
             continue;
         }
+        // Volume.strings spells the cubic inch `c.i.`; the dots are part of
+        // the unit name, so keep them together instead of splitting the word.
+        if i + 3 < chars.len()
+            && chars[i].eq_ignore_ascii_case(&'c')
+            && chars[i + 1] == '.'
+            && chars[i + 2].eq_ignore_ascii_case(&'i')
+            && chars[i + 3] == '.'
+        {
+            out.push(Token::Ident("c.i.".to_string()));
+            i += 4;
+            continue;
+        }
         if is_ident_char(c) {
             let start = i;
             while i < chars.len() && is_ident_char(chars[i]) {
@@ -389,6 +401,31 @@ fn data_unit(alias: &str) -> Option<Unit> {
     Some(Unit::new(Dimension::Data, factor, symbol, name))
 }
 
+/// Data prefixes are case-sensitive in the original: `Data.strings` spells the
+/// byte as `B` and the bit as `b`, and `SIPrefixes.strings` spells kilo `k`
+/// (lower-case) but mega/giga/tera `M`/`G`/`T`.  So `kb` is a kilobit while
+/// `kB` is a kilobyte; `Mb` is a megabit while `MB` is a megabyte.
+fn data_prefix_unit(original: &str) -> Option<Unit> {
+    let s = original.trim();
+    let last = s.chars().next_back()?;
+    let (factor, base_symbol, name) = match last {
+        'b' => (0.125, "b", "bit"),
+        'B' => (1.0, "B", "byte"),
+        _ => return None,
+    };
+    let prefix = &s[..s.len() - last.len_utf8()];
+    if prefix.is_empty() {
+        return None;
+    }
+    let mult = si_prefix(prefix)?;
+    Some(Unit::new(
+        Dimension::Data,
+        factor * mult,
+        &format!("{prefix}{base_symbol}"),
+        name,
+    ))
+}
+
 fn area_unit(alias: &str) -> Option<Unit> {
     let (factor, symbol, name) = match alias {
         "m2" | "sq m" | "m²" | "square meter" | "square meters" | "sqm" => {
@@ -416,7 +453,7 @@ fn area_unit(alias: &str) -> Option<Unit> {
         "acre" | "acres" => (4046.86, "acre", "acre"),
         "hectare" | "hectares" | "ha" => (10_000.0, "ha", "hectare"),
         "are" | "ares" | "a" => (100.0, "a", "are"),
-        "ping" | "pings" => (3.306, "píng", "ping"),
+        "ping" | "pings" | "píng" | "píngs" => (3.306, "píng", "ping"),
         _ => return None,
     };
     Some(Unit::new(Dimension::Area, factor, symbol, name))
@@ -561,6 +598,11 @@ pub fn parse_unit(phrase: &str) -> Option<Unit> {
         "T" | "T." => return volume_unit("tablespoon"),
         _ => {}
     }
+    // Prefix + b/B must be read before lower-casing: `kb` is a kilobit and
+    // `kB` a kilobyte in the original catalogue.
+    if let Some(u) = data_prefix_unit(raw) {
+        return Some(u);
+    }
     let p = normalize_phrase(raw);
 
     if let Some(u) = length_unit(&p) {
@@ -671,7 +713,7 @@ pub fn parse_unit(phrase: &str) -> Option<Unit> {
             ));
         }
         "cbm" => return Some(Unit::new(Dimension::Volume, 1.0, "m³", "cubic meter")),
-        "cui" | "c.i." | "cu inch" => {
+        "cui" | "ci" | "c.i" | "c.i." | "cu inch" => {
             return Some(Unit::new(
                 Dimension::Volume,
                 0.000016387064,
@@ -2214,9 +2256,9 @@ mod tests {
 
     #[test]
     fn values_read_from_the_original_engine() {
-        // NumiUI length/area/volume/time tables, read from the x86_64 slice
-        // with native_bytes_find on the decimal literals and checked with the
-        // reference CLI at -p 9.
+        // NumiUI length/area/volume/time tables, read from the arm64 slice
+        // with native_function_pseudocode and native_function_disassemble and
+        // checked with the reference CLI at -p 9.
         assert_eq!(one_p("1 nautical mile in m", 9), "1853.184 m");
         assert_eq!(one_p("1 cable in m", 9), "185.3184 m");
         assert_eq!(one_p("1 acre in m2", 9), "4046.86 m²");
@@ -2252,6 +2294,29 @@ mod tests {
         assert_eq!(one("1 T. in tsp"), "3.0000 tsp.");
         // Weight.strings: carat carat,carats,CD,ct
         assert_eq!(one("1 CD in g"), "0.2 g");
+        // Data.strings + SIPrefixes.strings: bit `b`, byte `B`, kilo `k`,
+        // mega `M`.  The symbol case decides the multiplier and base unit.
+        assert_eq!(one("1 kb in bits"), "1000 b");
+        assert_eq!(one("1 kB in bits"), "8000 b");
+        assert_eq!(one("1 Mb in bytes"), "125000 B");
+        assert_eq!(one("1 MB in bytes"), "1000000 B");
+        assert_eq!(one("1 mb in bits"), "0.001 b");
+        assert_eq!(one("1 Gb in bytes"), "125000000 B");
+    }
+
+    #[test]
+    fn catalogue_variants_from_the_english_strings() {
+        // Area.strings: ping,píng,pings,píngs.
+        assert_eq!(one_p("1 píng in m²", 9), "3.306 m²");
+        assert_eq!(one_p("1 píngs in m²", 9), "3.306 m²");
+        // Volume.strings: c.i.,CI,cui,cu inch all name the cubic inch.
+        assert_eq!(one_p("1 c.i. in L", 9), "0.016387064 L");
+        assert_eq!(one_p("1 CI in L", 9), "0.016387064 L");
+        assert_eq!(one_p("1 cui in L", 9), "0.016387064 L");
+        assert_eq!(one_p("1 cu inch in L", 9), "0.016387064 L");
+        // Volume.strings: cbcm variants cc,ccm.
+        assert_eq!(one_p("1 cc in L", 9), "0.001 L");
+        assert_eq!(one_p("1 ccm in L", 9), "0.001 L");
     }
 
     #[test]

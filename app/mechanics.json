@@ -133,7 +133,7 @@
    "group": "volume",
    "value": 0.00492892159375,
    "unit": "L",
-   "source": "NumiUI sub_4c374 cubic-metre value 0.00000492892159, pinned by reference engine 1 teaspoon in m³"
+   "source": "NumiUI sub_4c374 cubic-metre value 0.00000492892159, the __cstring literal at 0xfefb0; reference engine 1 teaspoon in m³ = 0.00000492892159"
   },
   {
    "name": "cubic inch",
@@ -164,11 +164,17 @@
    "source": "reference engine: 1 byte in bits = 8"
   },
   {
+   "name": "data prefix case",
+   "group": "data",
+   "value": "kb = 1000 bits; kB = 8000 bits; Mb = 125000 bytes; MB = 1000000 bytes",
+   "source": "NumiUI sub_4e5b8 composes Data.strings bit=b/byte=B with SIPrefixes.strings kilo=k, mega=M; reference engine -p 9 matches each pair"
+  },
+  {
    "name": "megabyte",
    "group": "data",
    "value": 1000000,
    "unit": "byte",
-   "source": "Numi wiki: byte multiples use 1000"
+   "source": "Numi wiki: byte multiples use 1000; NumiUI sub_4e5b8 prefix M + byte B; reference engine 1 MB in bytes = 1000000"
   },
   {
    "name": "kibibyte",
@@ -197,6 +203,18 @@
    "value": 3.306,
    "unit": "m2",
    "source": "NumiUI sub_4b0a4 literal \"3.306\" at 0x4bfa4; reference engine 1 ping in m² = 3.306"
+  },
+  {
+   "name": "ping variants",
+   "group": "area",
+   "value": "ping,píng,pings,píngs",
+   "source": "NumiUI Area.strings ping.variants; reference engine 1 píng in m² = 3.306"
+  },
+  {
+   "name": "cubic inch variants",
+   "group": "volume",
+   "value": "c.i.,CI,cui,cu inch",
+   "source": "NumiUI Volume.strings cbinch.variants; sub_4c374; reference engine 1 c.i. in L = 0.016387064"
   },
   {
    "name": "square inch",
