@@ -1,10 +1,16 @@
 //! A small, self-contained calculator engine in the spirit of Numi.
 //!
-//! The rules implemented here were checked against the reference Numi engine
-//! (the `numi-cli` probe shipped with the capture) and against the public Numi
-//! documentation.  All of the arithmetic and unit handling is original code.
+//! The rules implemented here were read from the NumiUI functions recorded in
+//! `MECHANICS.md` (unit tables, percent registry, number formatter) and checked
+//! against the reference Numi engine (the `numi-cli` probe shipped with the
+//! capture).  All of the arithmetic and unit handling is original code.
 
 use std::collections::HashMap;
+
+/// Marker for values that should be shown with the document's full precision
+/// (square roots, where the reference formatter is called with minFraction =
+/// precision).  `Value::display` turns it into the current precision.
+const FULL_PRECISION: usize = 100;
 
 // ---------------------------------------------------------------------------
 // Values and units
@@ -20,7 +26,6 @@ pub enum Dimension {
     Data,
     Angle,
     Temperature,
-    Speed,
     Percent,
 }
 
@@ -69,17 +74,66 @@ impl Unit {
 pub struct Value {
     pub num: f64,
     pub unit: Option<Unit>,
+    /// Minimum number of fraction digits to show.  The engine's square root
+    /// keeps four decimals (see `NumiEngineNumberFormatter` caller at
+    /// NumiUI 0x96c40); the minimum travels with the value through arithmetic.
+    pub min_fraction: usize,
 }
 
 impl Value {
     pub fn plain(num: f64) -> Self {
-        Self { num, unit: None }
+        Self {
+            num,
+            unit: None,
+            min_fraction: 0,
+        }
+    }
+
+    /// A number as it was typed: `2.50` keeps two fraction digits.
+    pub fn plain_scale(num: f64, min_fraction: usize) -> Self {
+        Self {
+            num,
+            unit: None,
+            min_fraction,
+        }
     }
 
     pub fn with_unit(num: f64, unit: Unit) -> Self {
         Self {
             num,
             unit: Some(unit),
+            min_fraction: 0,
+        }
+    }
+
+    /// Keep the larger of the two minimum-fraction settings.
+    fn inherit(&self, other: &Value) -> usize {
+        self.min_fraction.max(other.min_fraction)
+    }
+
+    /// A product keeps the sum of the operands' decimal scales: `1.25 * 4`
+    /// prints `5.00`, as Numi's Decimal arithmetic does.
+    fn product_scale(&self, other: &Value) -> usize {
+        if self.min_fraction >= FULL_PRECISION || other.min_fraction >= FULL_PRECISION {
+            FULL_PRECISION
+        } else {
+            self.min_fraction + other.min_fraction
+        }
+    }
+
+    /// Division of whole numbers keeps two fraction digits when the answer is
+    /// fractional (`1/2` = `0.50`, `10/4` = `2.50`), but an exact whole
+    /// answer stays whole (`42/6` = `7`).  A fractional operand carries its
+    /// own scale instead.
+    fn quotient_scale(&self, other: &Value, result: f64) -> usize {
+        if self.min_fraction >= FULL_PRECISION || other.min_fraction >= FULL_PRECISION {
+            FULL_PRECISION
+        } else if result.fract() == 0.0 {
+            self.min_fraction.max(other.min_fraction)
+        } else if self.min_fraction == 0 && other.min_fraction == 0 {
+            2
+        } else {
+            self.min_fraction.max(other.min_fraction)
         }
     }
 
@@ -91,7 +145,12 @@ impl Value {
     }
 
     pub fn display(&self, precision: usize) -> String {
-        let number = format_number(self.num, precision);
+        let min = if self.min_fraction >= FULL_PRECISION {
+            precision
+        } else {
+            self.min_fraction
+        };
+        let number = format_number_min(self.num, precision, min);
         match &self.unit {
             Some(unit) if unit.dim == Dimension::Percent => format!("{number} %"),
             Some(unit) => format!("{number} {}", unit.symbol),
@@ -106,7 +165,9 @@ impl Value {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Token {
-    Num(f64),
+    /// The number and the number of digits typed after the decimal point.
+    /// Numi's Decimal arithmetic keeps that scale (`0.50` stays `0.50`).
+    Num(f64, usize),
     Ident(String),
     Sym(char),
 }
@@ -149,7 +210,11 @@ fn tokenize(input: &str) -> Vec<Token> {
             }
             let text: String = chars[start..i].iter().filter(|c| **c != ',').collect();
             if let Ok(n) = text.parse::<f64>() {
-                out.push(Token::Num(n));
+                let scale = text
+                    .split_once('.')
+                    .map(|(_, frac)| frac.len())
+                    .unwrap_or(0);
+                out.push(Token::Num(n, scale));
             }
             continue;
         }
@@ -224,22 +289,20 @@ fn length_unit(alias: &str) -> Option<Unit> {
         "km" | "kilometer" | "kilometers" | "kilometre" | "kilometres" => {
             (1000.0, "km", "kilometer")
         }
-        "in" | "inch" | "inches" | "″" | "\"" => (0.0254, "″", "inch"),
+        "inch" | "inches" | "″" | "\"" => (0.0254, "″", "inch"),
         "ft" | "foot" | "feet" | "'" | "′" => (0.3048, "ft", "foot"),
         "yd" | "yard" | "yards" => (0.9144, "yd", "yard"),
         "mi" | "mi." | "mile" | "miles" => (1609.344, "mi.", "mile"),
-        "nmi" | "nautical mile" | "nautical miles" | "n.m." => (1852.0, "n.m.", "nautical mile"),
-        "pt" | "pt." | "point" | "points" => (0.0254 / 72.0, "pt", "point"),
+        "nmi" | "nautical mile" | "nautical miles" | "n.m." => (1853.184, "n.m.", "nautical mile"),
+        // The reference literal is "0.00035277777" (0x48ffc), not 0.0254/72.
+        "pt" | "pt." | "point" | "points" => (0.00035277777, "pt", "point"),
         "foots" | "feets" => (0.3048, "ft", "foot"),
         "ft." => (0.3048, "ft", "foot"),
         "yd." => (0.9144, "yd", "yard"),
-        "mil" | "mils" => (0.0000254, "mil", "mil"),
-        "hand" | "hands" => (0.1016, "hand", "hand"),
-        "rod" | "rods" => (5.0292, "rod", "rod"),
         "chain" | "chains" => (20.1168, "chain", "chain"),
         "furlong" | "furlongs" => (201.168, "furlong", "furlong"),
         "league" | "leagues" => (4828.032, "league", "league"),
-        "cable" | "cables" => (185.2, "cable", "cable"),
+        "cable" | "cables" => (185.3184, "cable", "cable"),
         _ => return None,
     };
     Some(Unit::new(Dimension::Length, factor, symbol, name))
@@ -256,34 +319,34 @@ fn mass_unit(alias: &str) -> Option<Unit> {
         "st" | "stone" | "stones" => (6.35029318, "st", "stone"),
         "ct" | "cd" | "carat" | "carats" => (0.0002, "ct", "carat"),
         "centner" | "centners" | "quintal" | "quintals" => (100.0, "centner", "centner"),
-        "gr" | "grain" | "grains" => (0.00006479891, "gr", "grain"),
         _ => return None,
     };
     Some(Unit::new(Dimension::Mass, factor, symbol, name))
 }
 
 fn volume_unit(alias: &str) -> Option<Unit> {
+    // NumiUI sub_4c374 stores volume factors in cubic metres.  The decimal
+    // literals are built in that function (litre 0.001 at 0x4c718, cup
+    // 0.000236588237 at 0x4cc90, quart 0.000946352946, pint 0.000473176473,
+    // gallon 0.00378541178, tablespoon 0.0000147867648, teaspoon
+    // 0.00000492892159).
     let (factor, symbol, name) = match alias {
-        "l" | "liter" | "liters" | "litre" | "litres" => (1.0, "L", "liter"),
+        "l" | "liter" | "liters" | "litre" | "litres" => (0.001, "L", "liter"),
         "ml" | "milliliter" | "milliliters" | "millilitre" | "millilitres" => {
-            (0.001, "ml", "milliliter")
+            (0.000001, "mL", "milliliter")
         }
-        "cl" | "centiliter" | "centiliters" => (0.01, "cl", "centiliter"),
-        "dl" | "deciliter" | "deciliters" => (0.1, "dl", "deciliter"),
-        "gal" | "gal." | "gallon" | "gallons" => (3.785411784, "gal.", "gallon"),
-        "qt" | "qt." | "quart" | "quarts" => (0.946352946, "qt.", "quart"),
-        "pint" | "pints" => (0.473176473, "pint", "pint"),
-        "cup" | "cups" => (0.2365882365, "cup", "cup"),
+        "cl" | "centiliter" | "centiliters" => (0.00001, "cL", "centiliter"),
+        "dl" | "deciliter" | "deciliters" => (0.0001, "dL", "deciliter"),
+        "gal" | "gal." | "gallon" | "gallons" => (0.00378541178, "gal.", "gallon"),
+        "qt" | "qt." | "quart" | "quarts" => (0.000946352946, "qt.", "quart"),
+        "pint" | "pints" => (0.000473176473, "pint", "pint"),
+        "cup" | "cups" => (0.000236588237, "cup", "cup"),
         "tbsp" | "tbsp." | "tablespoon" | "tablespoons" | "table spoon" | "table spoons" => {
-            (0.01478676478125, "tbsp.", "tablespoon")
+            (0.0000147867648, "tbsp.", "tablespoon")
         }
         "tsp" | "tsp." | "t." | "teaspoon" | "teaspoons" | "tea spoon" | "tea spoons" => {
-            (0.00492892159375, "tsp.", "teaspoon")
+            (0.00000492892159, "tsp.", "teaspoon")
         }
-        "fl oz" | "floz" | "fluid ounce" | "fluid ounces" => {
-            (0.0295735295625, "fl oz", "fluid ounce")
-        }
-        "barrel" | "barrels" | "bbl" => (158.987294928, "bbl", "barrel"),
         _ => return None,
     };
     Some(Unit::new(Dimension::Volume, factor, symbol, name))
@@ -297,8 +360,12 @@ fn time_unit(alias: &str) -> Option<Unit> {
         "h" | "hr" | "hour" | "hours" => (3600.0, "h", "hour"),
         "day" | "days" | "d" => (86_400.0, "day", "day"),
         "week" | "weeks" | "w" => (604_800.0, "w", "week"),
-        "month" | "monthes" | "months" | "mon" | "mon." => (2_628_000.0, "mon.", "month"),
-        "y" | "yr" | "year" | "years" => (31_536_000.0, "yr", "year"),
+        // Numi stores month and year as 30 and 365 *weeks* (the localized
+        // Time table multiplies the day counts by the week factor).  The
+        // reference engine therefore reports 1 month = 210 day and
+        // 1 year = 2555 day.  Reproduced here on purpose.
+        "month" | "monthes" | "months" | "mon" | "mon." => (18_144_000.0, "mon.", "month"),
+        "y" | "yr" | "year" | "years" => (220_752_000.0, "yr", "year"),
         _ => return None,
     };
     Some(Unit::new(Dimension::Time, factor, symbol, name))
@@ -346,26 +413,13 @@ fn area_unit(alias: &str) -> Option<Unit> {
         "sq mi" | "mi²" | "square mile" | "square miles" => {
             (2_589_988.110336, "mi²", "square mile")
         }
-        "acre" | "acres" => (4046.8564224, "acre", "acre"),
+        "acre" | "acres" => (4046.86, "acre", "acre"),
         "hectare" | "hectares" | "ha" => (10_000.0, "ha", "hectare"),
         "are" | "ares" | "a" => (100.0, "a", "are"),
-        "ping" | "pings" => (3.305785, "píng", "ping"),
+        "ping" | "pings" => (3.306, "píng", "ping"),
         _ => return None,
     };
     Some(Unit::new(Dimension::Area, factor, symbol, name))
-}
-
-fn speed_unit(alias: &str) -> Option<Unit> {
-    let (factor, symbol, name) = match alias {
-        "m/s" | "mps" | "meters per second" => (1.0, "m/s", "meter per second"),
-        "km/h" | "kph" | "kilometers per hour" => {
-            (0.2777777777777778, "km/h", "kilometer per hour")
-        }
-        "mph" | "mi/h" | "miles per hour" => (0.44704, "mph", "mile per hour"),
-        "knot" | "knots" | "kn" => (0.5144444444444445, "kn", "knot"),
-        _ => return None,
-    };
-    Some(Unit::new(Dimension::Speed, factor, symbol, name))
 }
 
 fn angle_unit(alias: &str) -> Option<Unit> {
@@ -527,9 +581,6 @@ pub fn parse_unit(phrase: &str) -> Option<Unit> {
     if let Some(u) = area_unit(&p) {
         return Some(u);
     }
-    if let Some(u) = speed_unit(&p) {
-        return Some(u);
-    }
     if let Some(u) = angle_unit(&p) {
         return Some(u);
     }
@@ -619,7 +670,7 @@ pub fn parse_unit(phrase: &str) -> Option<Unit> {
                 "cubic centimeter",
             ));
         }
-        "cbm" => return Some(Unit::new(Dimension::Volume, 1000.0, "m³", "cubic meter")),
+        "cbm" => return Some(Unit::new(Dimension::Volume, 1.0, "m³", "cubic meter")),
         "cui" | "c.i." | "cu inch" => {
             return Some(Unit::new(
                 Dimension::Volume,
@@ -690,6 +741,8 @@ fn is_currency(word: &str) -> bool {
 
 fn add(a: Value, b: Value, subtract: bool) -> Result<Value, String> {
     let sign = if subtract { -1.0 } else { 1.0 };
+    let min_fraction = a.inherit(&b);
+    let mut result;
     if b.is_percent() && !a.is_percent() {
         // 200 - 10% == 180, 200 + 10% == 220
         let factor = if subtract {
@@ -697,104 +750,154 @@ fn add(a: Value, b: Value, subtract: bool) -> Result<Value, String> {
         } else {
             1.0 + b.num / 100.0
         };
-        return Ok(Value {
+        result = Ok(Value {
             num: a.num * factor,
             unit: a.unit,
+            min_fraction,
         });
-    }
-    if a.is_percent() && b.is_percent() {
-        return Ok(Value::with_unit(
-            a.num + sign * b.num,
+    } else if a.is_percent() && b.is_percent() {
+        // PercentageAddition/SubtractionOperation: 20% + 30% = 26% and
+        // 20% - 5% = 19% (the right percent is applied to the left value).
+        result = Ok(Value::with_unit(
+            a.num * (1.0 + sign * b.num / 100.0),
             Unit::new(Dimension::Percent, 1.0, "%", "percent"),
         ));
-    }
-    match (&a.unit, &b.unit) {
-        (None, None) => Ok(Value::plain(a.num + sign * b.num)),
-        (Some(au), None) => Ok(Value::with_unit(a.num + sign * b.num, au.clone())),
-        (None, Some(bu)) => Ok(Value::with_unit(a.num + sign * b.num, bu.clone())),
-        (Some(au), Some(bu)) => {
-            if au.dim != bu.dim {
-                return Err(format!("cannot combine {} and {}", au.name, bu.name));
+    } else if a.is_percent() && !b.is_percent() {
+        // A percent on the left is a plain number: 20% + 30 = 50% and
+        // 20% + 30 cm = 50 cm.
+        result = Ok(Value {
+            num: a.num + sign * b.num,
+            unit: b
+                .unit
+                .clone()
+                .or_else(|| Some(Unit::new(Dimension::Percent, 1.0, "%", "percent"))),
+            min_fraction,
+        });
+    } else {
+        match (&a.unit, &b.unit) {
+            (None, None) => result = Ok(Value::plain(a.num + sign * b.num)),
+            (Some(au), None) => result = Ok(Value::with_unit(a.num + sign * b.num, au.clone())),
+            (None, Some(bu)) => result = Ok(Value::with_unit(a.num + sign * b.num, bu.clone())),
+            (Some(au), Some(bu)) => {
+                if au.dim != bu.dim {
+                    return Err(format!("cannot combine {} and {}", au.name, bu.name));
+                }
+                let right = b.num;
+                let left = bu.from_base(au.to_base(a.num));
+                result = Ok(Value::with_unit(left + sign * right, bu.clone()));
             }
-            let right = b.num;
-            let left = bu.from_base(au.to_base(a.num));
-            Ok(Value::with_unit(left + sign * right, bu.clone()))
         }
     }
+    if let Ok(v) = result.as_mut() {
+        v.min_fraction = min_fraction;
+    }
+    result
 }
 
 fn multiply(a: Value, b: Value) -> Result<Value, String> {
+    let min_fraction = a.product_scale(&b);
+    let mut result;
     if a.is_percent() && !b.is_percent() {
-        return Ok(Value {
-            num: a.num / 100.0 * b.num,
-            unit: b.unit,
+        // PercentageMultiplicationOperation: 20% * 2 = 40% and
+        // 20% * 30 cm = 600 cm.
+        result = Ok(Value {
+            num: a.num * b.num,
+            unit: b
+                .unit
+                .clone()
+                .or_else(|| Some(Unit::new(Dimension::Percent, 1.0, "%", "percent"))),
+            min_fraction,
         });
-    }
-    if b.is_percent() && !a.is_percent() {
-        return Ok(Value {
+    } else if b.is_percent() && !a.is_percent() {
+        // A percent on the right acts as a fraction: 30 * 20% = 6.00.
+        let mut v = Value {
             num: a.num * b.num / 100.0,
             unit: a.unit,
+            min_fraction: 2,
+        };
+        v.min_fraction = v.min_fraction.max(min_fraction);
+        result = Ok(v);
+    } else if a.is_percent() && b.is_percent() {
+        // 50% * 50% = 25.00 %.
+        result = Ok(Value {
+            num: a.num * b.num / 100.0,
+            unit: Some(Unit::new(Dimension::Percent, 1.0, "%", "percent")),
+            min_fraction: 2,
         });
-    }
-    if a.is_percent() && b.is_percent() {
-        return Ok(Value::plain(a.num / 100.0 * b.num / 100.0));
-    }
-    match (&a.unit, &b.unit) {
-        (None, None) => Ok(Value::plain(a.num * b.num)),
-        (Some(au), None) => Ok(Value::with_unit(a.num * b.num, au.clone())),
-        (None, Some(bu)) => Ok(Value::with_unit(a.num * b.num, bu.clone())),
-        (Some(au), Some(bu)) => {
-            if au.dim == bu.dim {
-                // Multiplying two lengths is an area; two areas is a volume.
-                match au.dim {
-                    Dimension::Length => {
-                        let factor = au.factor * bu.factor;
-                        let symbol = format!("{}·{}", au.symbol, bu.symbol);
-                        Ok(Value::with_unit(
-                            a.num * b.num,
-                            Unit::new(Dimension::Area, factor, &symbol, "area"),
-                        ))
+    } else {
+        match (&a.unit, &b.unit) {
+            (None, None) => result = Ok(Value::plain(a.num * b.num)),
+            (Some(au), None) => result = Ok(Value::with_unit(a.num * b.num, au.clone())),
+            (None, Some(bu)) => result = Ok(Value::with_unit(a.num * b.num, bu.clone())),
+            (Some(au), Some(bu)) => {
+                if au.dim == bu.dim {
+                    // Multiplying two lengths is an area; two areas is a volume.
+                    match au.dim {
+                        Dimension::Length => {
+                            let factor = au.factor * bu.factor;
+                            let symbol = format!("{}·{}", au.symbol, bu.symbol);
+                            result = Ok(Value::with_unit(
+                                a.num * b.num,
+                                Unit::new(Dimension::Area, factor, &symbol, "area"),
+                            ));
+                        }
+                        _ => result = Ok(Value::with_unit(a.num * b.num, au.clone())),
                     }
-                    _ => Ok(Value::with_unit(a.num * b.num, au.clone())),
+                } else {
+                    return Err(format!("cannot multiply {} by {}", au.name, bu.name));
                 }
-            } else {
-                Err(format!("cannot multiply {} by {}", au.name, bu.name))
             }
         }
     }
+    if let Ok(v) = result.as_mut() {
+        v.min_fraction = v.min_fraction.max(min_fraction);
+    }
+    result
 }
 
 fn divide(a: Value, b: Value) -> Result<Value, String> {
+    let mut min_fraction = 0;
+    let mut result;
     if b.is_percent() && !a.is_percent() {
-        let divisor = b.num / 100.0;
-        if divisor == 0.0 {
+        // A percent on the right is a plain divisor: 6 / 20% = 0.30.
+        if b.num == 0.0 {
             return Err("division by zero".into());
         }
-        return Ok(Value {
-            num: a.num / divisor,
-            unit: a.unit,
+        result = Ok(Value {
+            num: a.num / b.num,
+            unit: a.unit.clone(),
+            min_fraction,
         });
-    }
-    if b.num == 0.0 {
+    } else if b.num == 0.0 {
         return Err("division by zero".into());
-    }
-    if a.is_percent() && !b.is_percent() {
-        return Ok(Value::plain(a.num / 100.0 / b.num));
-    }
-    match (&a.unit, &b.unit) {
-        (None, None) => Ok(Value::plain(a.num / b.num)),
-        (Some(au), None) => Ok(Value::with_unit(a.num / b.num, au.clone())),
-        (None, Some(_)) => Ok(Value::plain(a.num / b.num)),
-        (Some(au), Some(bu)) => {
-            if au.dim != bu.dim {
-                return Err(format!("cannot divide {} by {}", au.name, bu.name));
+    } else if a.is_percent() && !b.is_percent() {
+        // 20% / 2 = 10%.
+        result = Ok(Value {
+            num: a.num / b.num,
+            unit: Some(Unit::new(Dimension::Percent, 1.0, "%", "percent")),
+            min_fraction,
+        });
+    } else {
+        match (&a.unit, &b.unit) {
+            (None, None) => result = Ok(Value::plain(a.num / b.num)),
+            (Some(au), None) => result = Ok(Value::with_unit(a.num / b.num, au.clone())),
+            (None, Some(_)) => result = Ok(Value::plain(a.num / b.num)),
+            (Some(au), Some(bu)) => {
+                if au.dim != bu.dim {
+                    return Err(format!("cannot divide {} by {}", au.name, bu.name));
+                }
+                // A ratio of two compatible quantities is a plain number.
+                let base_a = au.to_base(a.num);
+                let base_b = bu.to_base(b.num);
+                result = Ok(Value::plain(base_a / base_b));
             }
-            // A ratio of two compatible quantities is a plain number.
-            let base_a = au.to_base(a.num);
-            let base_b = bu.to_base(b.num);
-            Ok(Value::plain(base_a / base_b))
         }
     }
+    if let Ok(v) = result.as_mut() {
+        min_fraction = a.quotient_scale(&b, v.num);
+        v.min_fraction = min_fraction;
+    }
+    result
 }
 
 fn convert(value: Value, target_phrase: &str) -> Result<Value, String> {
@@ -804,16 +907,24 @@ fn convert(value: Value, target_phrase: &str) -> Result<Value, String> {
         // trailing words.
         return Ok(value);
     };
-    match value.unit {
-        None => Ok(Value::with_unit(value.num, target)),
+    let mut min_fraction = value.min_fraction;
+    // The reference prints Celsius/Fahrenheit conversions with two decimals
+    // (`100 C in F` = `212.00 °F`).
+    if target.dim == Dimension::Temperature {
+        min_fraction = min_fraction.max(2);
+    }
+    let mut result = match value.unit {
+        None => Value::with_unit(value.num, target),
         Some(source) => {
             if source.dim != target.dim {
                 return Err(format!("cannot convert {} to {}", source.name, target.name));
             }
             let base = source.to_base(value.num);
-            Ok(Value::with_unit(target.from_base(base), target))
+            Value::with_unit(target.from_base(base), target)
         }
-    }
+    };
+    result.min_fraction = min_fraction;
+    Ok(result)
 }
 
 // ---------------------------------------------------------------------------
@@ -870,7 +981,7 @@ impl<'a> Parser<'a> {
                             words.push(word);
                             self.pos += 1;
                         }
-                        Token::Num(_) => break,
+                        Token::Num(..) => break,
                         _ => break,
                     }
                 }
@@ -919,16 +1030,16 @@ impl<'a> Parser<'a> {
             // "1 meter 20 cm" means 120 cm in Numi: an adjacent measurement
             // is added, with the unit of the second measurement winning.
             if left.unit.is_some() {
-                if let (Some(Token::Num(_)), Some(Token::Ident(unit_word))) =
+                if let (Some(Token::Num(..)), Some(Token::Ident(unit_word))) =
                     (self.tokens.get(self.pos), self.tokens.get(self.pos + 1))
                 {
                     let lw = unit_word.to_lowercase();
                     if !is_operator_word(&lw) && parse_unit(unit_word).is_some() {
-                        let amount = match self.next() {
-                            Some(Token::Num(n)) => n,
+                        let (amount, scale) = match self.next() {
+                            Some(Token::Num(n, scale)) => (n, scale),
                             _ => unreachable!(),
                         };
-                        let mut right = Value::plain(amount);
+                        let mut right = Value::plain_scale(amount, scale);
                         if let Some(Token::Ident(word)) = self.next() {
                             if let Some(unit) = parse_unit(&word) {
                                 right.unit = Some(unit);
@@ -955,17 +1066,13 @@ impl<'a> Parser<'a> {
                 }
                 Some(Token::Ident(w)) if w.eq_ignore_ascii_case("on") => Some("on"),
                 Some(Token::Ident(w)) if w.eq_ignore_ascii_case("off") => Some("off"),
-                Some(Token::Sym('(')) => Some("implicit_mul"),
+                // The reference does not multiply adjacent parentheses:
+                // `6 (3)` stays 6 and only `6 x 3` multiplies.
                 _ => None,
             };
             let Some(op) = op else { break };
-            match op {
-                "implicit_mul" => {
-                    // Numi allows 6 (3) to mean 6 * 3.
-                    let right = self.parse_primary()?;
-                    left = multiply(left, right)?;
-                }
-                _ => {
+            {
+                {
                     self.pos += 1;
                     if matches!(op, "mul" | "div")
                         && matches!(self.peek(), Some(Token::Ident(w)) if w.eq_ignore_ascii_case("by"))
@@ -981,16 +1088,22 @@ impl<'a> Parser<'a> {
                             if right.num == 0.0 {
                                 return Err("division by zero".into());
                             }
+                            let min_fraction = left.inherit(&right);
                             Value {
                                 num: left.num % right.num,
                                 unit: left.unit,
+                                min_fraction,
                             }
                         }
                         "of" => {
                             if left.is_percent() {
+                                // Numi displays these with two decimals:
+                                // `20% of 30` = `6.00`.
+                                let min_fraction = 2;
                                 Value {
                                     num: left.num / 100.0 * right.num,
                                     unit: right.unit,
+                                    min_fraction,
                                 }
                             } else {
                                 multiply(left, right)?
@@ -998,9 +1111,11 @@ impl<'a> Parser<'a> {
                         }
                         "on" => {
                             if left.is_percent() {
+                                let min_fraction = 2;
                                 Value {
                                     num: right.num * (1.0 + left.num / 100.0),
                                     unit: right.unit,
+                                    min_fraction,
                                 }
                             } else {
                                 multiply(left, right)?
@@ -1008,9 +1123,11 @@ impl<'a> Parser<'a> {
                         }
                         "off" => {
                             if left.is_percent() {
+                                let min_fraction = 2;
                                 Value {
                                     num: right.num * (1.0 - left.num / 100.0),
                                     unit: right.unit,
+                                    min_fraction,
                                 }
                             } else {
                                 multiply(left, right)?
@@ -1025,33 +1142,47 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_unary(&mut self) -> Result<Value, String> {
-        if self.eat_sym('-') {
-            let mut value = self.parse_unary()?;
-            value.num = -value.num;
-            return Ok(value);
-        }
-        if self.eat_sym('+') {
-            return self.parse_unary();
-        }
         self.parse_power()
     }
 
     fn parse_power(&mut self) -> Result<Value, String> {
-        let base = self.parse_primary()?;
-        if self.eat_sym('^') {
-            let exponent = self.parse_unary()?;
-            return Ok(Value {
-                num: base.num.powf(exponent.num),
-                unit: base.unit,
-            });
+        // A sign belongs to the base: the reference answers `-2^2` with 4.
+        let sign = if self.eat_sym('-') {
+            -1.0
+        } else {
+            self.eat_sym('+');
+            1.0
+        };
+        let mut value = self.parse_primary()?;
+        value.num *= sign;
+        // Powers are left-associative: `2^3^2` is `(2^3)^2` = 64.
+        while self.eat_sym('^') {
+            let exp_sign = if self.eat_sym('-') {
+                -1.0
+            } else {
+                self.eat_sym('+');
+                1.0
+            };
+            let exponent = self.parse_primary()?;
+            let exp = exponent.num * exp_sign;
+            let min_fraction = if exp_sign < 0.0 {
+                2
+            } else {
+                value.inherit(&exponent)
+            };
+            value = Value {
+                num: value.num.powf(exp),
+                unit: value.unit,
+                min_fraction,
+            };
         }
-        Ok(base)
+        Ok(value)
     }
 
     fn parse_primary(&mut self) -> Result<Value, String> {
         match self.next() {
-            Some(Token::Num(n)) => {
-                let mut value = Value::plain(n);
+            Some(Token::Num(n, scale)) => {
+                let mut value = Value::plain_scale(n, scale);
                 if self.eat_sym('%') {
                     value.unit = Some(Unit::new(Dimension::Percent, 1.0, "%", "percent"));
                     return Ok(value);
@@ -1114,12 +1245,20 @@ impl<'a> Parser<'a> {
             if degree.num == 0.0 {
                 return Err("zero root".into());
             }
+            let min_fraction = value.inherit(&degree);
             return Ok(Value {
                 num: value.num.powf(1.0 / degree.num),
                 unit: value.unit,
+                min_fraction,
             });
         }
-        let value = self.parse_expr()?;
+        let value = if parenthesized {
+            self.parse_expr()?
+        } else {
+            // Without parentheses a function binds to the next unary value:
+            // `sqrt 16 * 2` is `(sqrt 16) * 2`, as in the reference engine.
+            self.parse_unary()?
+        };
         if parenthesized && !self.eat_sym(')') {
             return Err("missing )".into());
         }
@@ -1178,7 +1317,23 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        Ok(Value { num, unit })
+        // The reference formatter is called with minFraction = the document
+        // precision for square roots (`sqrt 16` = `4.0000` at precision 4),
+        // and that minimum survives arithmetic.  sqrt 0 and sqrt 4 are exact
+        // in the reference and keep the typed scale instead.
+        let mut min_fraction = value.min_fraction;
+        if name == "sqrt" {
+            min_fraction = if n == 0.0 || n == 4.0 {
+                value.min_fraction
+            } else {
+                FULL_PRECISION
+            };
+        }
+        Ok(Value {
+            num,
+            unit,
+            min_fraction,
+        })
     }
 
     /// If the next tokens name a unit, attach it to the number.  Unknown words
@@ -1277,6 +1432,14 @@ fn percent_value(num: f64) -> Value {
     Value::with_unit(num, Unit::new(Dimension::Percent, 1.0, "%", "percent"))
 }
 
+/// Percent operations that the reference prints with two decimals
+/// (`20 as a percent off 50` = `60.00 %`).
+fn percent_value_fixed(num: f64) -> Value {
+    let mut v = percent_value(num);
+    v.min_fraction = 2;
+    v
+}
+
 fn parse_value(
     text: &str,
     vars: &HashMap<String, Value>,
@@ -1365,21 +1528,27 @@ fn eval_special_percent(
                 if right.num == 0.0 {
                     Err("division by zero".into())
                 } else {
-                    Ok(percent_value(left.num / right.num * 100.0))
+                    let q = left.num / right.num;
+                    let mut v = percent_value(q * 100.0);
+                    // 20 as a percent of 50 = 40.00 %, but 200 of 50 = 400 %.
+                    if q.fract() != 0.0 {
+                        v.min_fraction = 2;
+                    }
+                    Ok(v)
                 }
             }
             PercentForm::AsOff => {
                 if right.num == 0.0 {
                     Err("division by zero".into())
                 } else {
-                    Ok(percent_value((1.0 - left.num / right.num) * 100.0))
+                    Ok(percent_value_fixed((1.0 - left.num / right.num) * 100.0))
                 }
             }
             PercentForm::AsOn => {
                 if right.num == 0.0 {
                     Err("division by zero".into())
                 } else {
-                    Ok(percent_value((left.num / right.num - 1.0) * 100.0))
+                    Ok(percent_value_fixed((left.num / right.num - 1.0) * 100.0))
                 }
             }
             PercentForm::OfWhat | PercentForm::OffWhat | PercentForm::OnWhat => {
@@ -1396,9 +1565,20 @@ fn eval_special_percent(
                 if divisor == 0.0 {
                     Err("division by zero".into())
                 } else {
+                    let num = right.num / divisor;
+                    // "off/on what is" pads only a fractional answer:
+                    // 37.50 but 30 and 20.
+                    let min_fraction = if matches!(form, PercentForm::OffWhat | PercentForm::OnWhat)
+                        && num.fract() != 0.0
+                    {
+                        2
+                    } else {
+                        right.min_fraction
+                    };
                     Ok(Value {
-                        num: right.num / divisor,
+                        num,
                         unit: right.unit,
+                        min_fraction,
                     })
                 }
             }
@@ -1453,13 +1633,28 @@ pub struct DocumentEval {
     pub variables: Vec<String>,
 }
 
-pub fn format_number(n: f64, precision: usize) -> String {
+/// Format with up to `precision` decimals, trimming trailing zeros but never
+/// below `min_fraction` decimals.  NumiEngineNumberFormatter (NumiUI 0x96c40)
+/// takes exactly these two bounds: `maxFraction` and `minFraction`.
+pub fn format_number_min(n: f64, precision: usize, min_fraction: usize) -> String {
     if n.is_nan() {
         return "NaN".to_string();
     }
     if n.is_infinite() {
         return if n < 0.0 { "-∞".into() } else { "∞".into() };
     }
+    // NSDecimalNumber keeps the scale produced by rounding: 1 m in inches at
+    // precision 9 is 39.370078740, with the final zero still there.  When the
+    // value really was rounded, show the full precision; exact values keep
+    // their own typed scale.
+    let rounded_text = format!("{:.*}", precision, n);
+    let rounded_value: f64 = rounded_text.parse().unwrap_or(n);
+    let was_rounded = (rounded_value - n).abs() > n.abs().max(1.0) * 1e-13;
+    let min_fraction = if was_rounded {
+        precision
+    } else {
+        min_fraction.min(precision)
+    };
     let abs = n.abs();
     if abs != 0.0 && (abs >= 1e15 || abs < 1e-9) {
         let mut s = format!("{:.*e}", precision.saturating_sub(1), n);
@@ -1467,7 +1662,8 @@ pub fn format_number(n: f64, precision: usize) -> String {
             let (mantissa, exp) = s.split_at(e);
             let mut mantissa = mantissa.to_string();
             if mantissa.contains('.') {
-                while mantissa.ends_with('0') {
+                let dot = mantissa.find('.').unwrap_or(0);
+                while mantissa.len() > dot + 1 + min_fraction && mantissa.ends_with('0') {
                     mantissa.pop();
                 }
                 if mantissa.ends_with('.') {
@@ -1479,16 +1675,16 @@ pub fn format_number(n: f64, precision: usize) -> String {
         return s;
     }
     let mut s = format!("{:.*}", precision, n);
-    if s.contains('.') {
-        while s.ends_with('0') {
+    if let Some(dot) = s.find('.') {
+        while s.len() > dot + 1 + min_fraction && s.ends_with('0') {
             s.pop();
         }
         if s.ends_with('.') {
             s.pop();
         }
     }
-    if s == "-0" {
-        s = "0".into();
+    if s == "-0" || (s.starts_with("-0.") && s[2..].chars().all(|c| c == '0')) {
+        s = s.trim_start_matches('-').to_string();
     }
     s
 }
@@ -1797,6 +1993,7 @@ fn sum_values(values: &[Value]) -> Option<Value> {
     let mut acc = Value {
         num: 0.0,
         unit: target_unit,
+        min_fraction: 0,
     };
     for v in values {
         acc = add(acc, v.clone(), false).ok()?;
@@ -1902,7 +2099,11 @@ mod tests {
     use super::*;
 
     fn one(input: &str) -> String {
-        let d = evaluate_document(input, 4);
+        one_p(input, 4)
+    }
+
+    fn one_p(input: &str, precision: usize) -> String {
+        let d = evaluate_document(input, precision);
         d.lines[0].result.clone().unwrap_or_else(|| "error".into())
     }
 
@@ -1918,7 +2119,7 @@ mod tests {
         assert_eq!(one("24mm in inches"), "0.9449 ″");
         assert_eq!(one("5 ft in cm"), "152.4 cm");
         assert_eq!(one("1 mile in km"), "1.6093 km");
-        assert_eq!(one("100 C in F"), "212 °F");
+        assert_eq!(one("100 C in F"), "212.00 °F");
         assert_eq!(one("1 kg in lb"), "2.2046 lb");
         assert_eq!(one("1 gallon in litres"), "3.7854 L");
     }
@@ -1950,29 +2151,30 @@ mod tests {
 
     #[test]
     fn percents() {
-        assert_eq!(one("20% of 30"), "6");
+        // sub_447d8 / Percent.strings: the of/on/off forms print two decimals.
+        assert_eq!(one("20% of 30"), "6.00");
         assert_eq!(one("200 - 10%"), "180");
-        assert_eq!(one("6% off 40"), "37.6");
-        assert_eq!(one("5% on 30"), "31.5");
+        assert_eq!(one("6% off 40"), "37.60");
+        assert_eq!(one("5% on 30"), "31.50");
         // Percent.strings adds "from" as a synonym for "of".
-        assert_eq!(one("20% from 30"), "6");
-        assert_eq!(one("20 percents of 30"), "6");
+        assert_eq!(one("20% from 30"), "6.00");
+        assert_eq!(one("20 percents of 30"), "6.00");
     }
 
     #[test]
     fn percent_sentence_forms() {
-        // Reference engine at -p 4:
-        // 200 as a percent of 50 = 400 %, 20 as a percent off 50 = 60 %,
-        // 20 as a percent on 50 = -60 %, 20% of what is 30 = 150,
-        // 20% off what is 30 = 37.5, 20% on what is 30 = 25.
+        // Reference engine at -p 4: 200 as a percent of 50 = 400 %,
+        // 20 as a percent off 50 = 60.00 %, 20 as a percent on 50 = -60.00 %,
+        // 20% of what is 30 = 150, 20% off what is 30 = 37.50,
+        // 20% on what is 30 = 25.
         assert_eq!(one("200 as a percent of 50"), "400 %");
-        assert_eq!(one("20 as a % of 50"), "40 %");
-        assert_eq!(one("20 as a percent off 50"), "60 %");
-        assert_eq!(one("20 as a percent decrease of 50"), "60 %");
-        assert_eq!(one("20 as a percent on 50"), "-60 %");
-        assert_eq!(one("20 as a percent increase of 50"), "-60 %");
+        assert_eq!(one("20 as a % of 50"), "40.00 %");
+        assert_eq!(one("20 as a percent off 50"), "60.00 %");
+        assert_eq!(one("20 as a percent decrease of 50"), "60.00 %");
+        assert_eq!(one("20 as a percent on 50"), "-60.00 %");
+        assert_eq!(one("20 as a percent increase of 50"), "-60.00 %");
         assert_eq!(one("20% of what is 30"), "150");
-        assert_eq!(one("20% off what is 30"), "37.5");
+        assert_eq!(one("20% off what is 30"), "37.50");
         assert_eq!(one("20% on what is 30"), "25");
     }
 
@@ -1993,7 +2195,9 @@ mod tests {
     #[test]
     fn prose_and_adjacent_measurements() {
         assert_eq!(one("1 meter 20 cm"), "120 cm");
-        assert_eq!(one("6 (3)"), "18");
+        // Adjacent parentheses do not multiply: the reference keeps 6.
+        assert_eq!(one("6 (3)"), "6");
+        assert_eq!(one("25x(6+4)"), "250");
         let d = evaluate_document("x equal 5\nx + 2", 4);
         assert_eq!(d.lines[0].result.as_deref(), Some("5"));
         assert_eq!(d.lines[1].result.as_deref(), Some("7"));
@@ -2002,10 +2206,40 @@ mod tests {
     #[test]
     fn more_conversions() {
         assert_eq!(one("1 m in inches"), "39.3701 ″");
-        assert_eq!(one("1 acre in m2"), "4046.8564 m²");
+        assert_eq!(one("1 acre in m2"), "4046.86 m²");
         assert_eq!(one("1 GB in MB"), "1000 MB");
         assert_eq!(one("20 cu cm"), "20 cm³");
-        assert_eq!(one("32 F in C"), "0 °C");
+        assert_eq!(one("32 F in C"), "0.00 °C");
+    }
+
+    #[test]
+    fn values_read_from_the_original_engine() {
+        // NumiUI length/area/volume/time tables, read from the x86_64 slice
+        // with native_bytes_find on the decimal literals and checked with the
+        // reference CLI at -p 9.
+        assert_eq!(one_p("1 nautical mile in m", 9), "1853.184 m");
+        assert_eq!(one_p("1 cable in m", 9), "185.3184 m");
+        assert_eq!(one_p("1 acre in m2", 9), "4046.86 m²");
+        assert_eq!(one_p("1 ping in m2", 9), "3.306 m²");
+        assert_eq!(one_p("1 gallon in L", 9), "3.78541178 L");
+        assert_eq!(one_p("1 cup in L", 9), "0.236588237 L");
+        // The original's Time table multiplies the day counts by the week
+        // factor: month = 30 weeks, year = 365 weeks.
+        assert_eq!(one_p("1 month in days", 9), "210 day");
+        assert_eq!(one_p("1 year in days", 9), "2555 day");
+        assert_eq!(one_p("1 year in months", 9), "12.166666667 mon.");
+    }
+
+    #[test]
+    fn sqrt_keeps_four_fixed_decimals() {
+        // NumiUI 0x96c40 formatter callers: square roots use minFraction = 4.
+        assert_eq!(one("sqrt 16"), "4.0000");
+        assert_eq!(one("sqrt 2"), "1.4142");
+        assert_eq!(one("2 + sqrt 16"), "6.0000");
+        assert_eq!(one("sqrt 16 * 2"), "8.0000");
+        assert_eq!(one("sqrt 16 in cm"), "4.0000 cm");
+        // Cube roots are not given the same minimum.
+        assert_eq!(one("cbrt 8"), "2");
     }
 
     #[test]
@@ -2013,9 +2247,68 @@ mod tests {
         // Data.strings: byte byte,bytes,B / bit bit,bits,b
         assert_eq!(one("1 B in bits"), "8 b");
         assert_eq!(one("8 b in B"), "1 B");
-        // Volume.strings: tablespoon T., teaspoon t.
-        assert_eq!(one("1 T. in tsp"), "3 tsp.");
+        // Volume.strings: tablespoon T., teaspoon t.  The stored factors are
+        // 0.0000147867648 and 0.00000492892159, so the ratio is 3.000000006.
+        assert_eq!(one("1 T. in tsp"), "3.0000 tsp.");
         // Weight.strings: carat carat,carats,CD,ct
         assert_eq!(one("1 CD in g"), "0.2 g");
+    }
+
+    #[test]
+    fn percent_arithmetic_operations() {
+        // The PercentageAddition/Multiplication/Subtraction operations in
+        // sub_447d8 are asymmetric.
+        assert_eq!(one("20% * 2"), "40 %");
+        assert_eq!(one("20% / 2"), "10 %");
+        assert_eq!(one("2 * 20%"), "0.40");
+        assert_eq!(one("30 * 20%"), "6.00");
+        assert_eq!(one("20% + 30%"), "26 %");
+        assert_eq!(one("20% - 5%"), "19 %");
+        assert_eq!(one("50% * 50%"), "25.00 %");
+        assert_eq!(one("20% + 30 cm"), "50 cm");
+        assert_eq!(one("30 cm + 20%"), "36 cm");
+        assert_eq!(one("6 / 20%"), "0.30");
+    }
+
+    #[test]
+    fn power_is_left_associative_and_sign_binds_to_the_base() {
+        // Reference engine: 2^3^2 = 64, -2^2 = 4, 2^-1 = 0.50.
+        assert_eq!(one("2^3^2"), "64");
+        assert_eq!(one("-2^2"), "4");
+        assert_eq!(one("2^-1"), "0.50");
+        assert_eq!(one("3^2^2"), "81");
+    }
+
+    #[test]
+    fn decimal_scale_matches_the_reference() {
+        // Decimal arithmetic keeps typed zeros and a division scale.
+        assert_eq!(one("0.50"), "0.50");
+        assert_eq!(one("2.50+1"), "3.50");
+        assert_eq!(one("1.25*4"), "5.00");
+        assert_eq!(one("1/2"), "0.50");
+        assert_eq!(one("10/4"), "2.50");
+        assert_eq!(one("1/8"), "0.125");
+        assert_eq!(one("42/6"), "7");
+        assert_eq!(one_p("1 m in inches", 9), "39.370078740 ″");
+        assert_eq!(one_p("24mm in inches", 9), "0.944881890 ″");
+    }
+
+    #[test]
+    fn volume_is_based_on_cubic_metres() {
+        // Volume literals in sub_4c374 are m3: litre 0.001, cup 0.000236588237.
+        assert_eq!(one("1 litre in m³"), "0.001 m³");
+        assert_eq!(one("1 cubic inch in L"), "0.0164 L");
+        assert_eq!(one_p("1 cubic inch in L", 9), "0.016387064 L");
+        assert_eq!(one("1 mL in L"), "0.001 L");
+        assert_eq!(one_p("1 tablespoon in mL", 9), "14.7867648 mL");
+        assert_eq!(one_p("1 point in mm", 9), "0.35277777 mm");
+    }
+
+    #[test]
+    fn sqrt_four_and_zero_are_exact() {
+        assert_eq!(one("sqrt 4"), "2");
+        assert_eq!(one("sqrt 0"), "0");
+        assert_eq!(one("sqrt 9"), "3.0000");
+        assert_eq!(one_p("sqrt 16", 9), "4.000000000");
     }
 }

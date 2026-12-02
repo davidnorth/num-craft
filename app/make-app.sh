@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 
 cargo build --release
 
-APP="Numi Clone.app"
+APP="num-craft.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
@@ -20,11 +20,11 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleExecutable</key>
     <string>numi</string>
     <key>CFBundleIdentifier</key>
-    <string>com.craftanything.numi.clone</string>
+    <string>com.craftanything.num-craft</string>
     <key>CFBundleName</key>
-    <string>Numi Clone</string>
+    <string>num-craft</string>
     <key>CFBundleDisplayName</key>
-    <string>Numi Clone</string>
+    <string>num-craft</string>
     <key>CFBundleIconFile</key>
     <string>icon</string>
     <key>CFBundlePackageType</key>

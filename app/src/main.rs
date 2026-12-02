@@ -1,4 +1,4 @@
-//! A fast, Numi-style text calculator.
+//! num-craft — a fast text calculator in the spirit of Numi.
 //!
 //! The window is intentionally drawn entirely by egui (including the title
 //! strip) so it can match the compact dark look of the reference app without
@@ -11,6 +11,7 @@ use std::path::PathBuf;
 
 use eframe::egui;
 use egui::text::{LayoutJob, TextFormat};
+use egui::text_selection::CCursorRange;
 use egui::{
     Align2, Color32, CornerRadius, FontId, Frame, Id, Margin, Pos2, Rect, RichText, Sense, Stroke,
     Vec2, ViewportBuilder, ViewportCommand, WindowLevel,
@@ -26,7 +27,6 @@ const BG: Color32 = Color32::from_rgb(33, 34, 38);
 const MENU_BG: Color32 = Color32::from_rgb(42, 43, 47);
 const TEXT: Color32 = Color32::from_rgb(228, 231, 233);
 const MUTED: Color32 = Color32::from_rgb(92, 92, 96);
-const DIM: Color32 = Color32::from_rgb(85, 85, 82);
 const GREEN: Color32 = Color32::from_rgb(157, 209, 78);
 const BLUE: Color32 = Color32::from_rgb(129, 194, 234);
 const AMBER: Color32 = Color32::from_rgb(209, 154, 102);
@@ -34,6 +34,7 @@ const COMMENT: Color32 = Color32::from_rgb(111, 116, 118);
 const ERROR: Color32 = Color32::from_rgb(224, 108, 117);
 
 const TITLE_H: f32 = 34.0;
+const MENU_H: f32 = 27.0;
 const BOTTOM_H: f32 = 39.0;
 const PAD_LEFT: f32 = 40.0;
 const PAD_RIGHT: f32 = 37.0;
@@ -41,20 +42,108 @@ const RESULT_W: f32 = 150.0;
 const TEXT_SIZE: f32 = 14.0;
 const LINE_H: f32 = 26.0;
 const WINDOW_RADIUS: u8 = 10;
+const APP_NAME: &str = "num-craft";
+const EDITOR_ID: &str = "num-craft-editor";
 
-const DEFAULT_DOCUMENT: &str = "76.25+85+76+61+42\n24mm in inches\nx = 5\n\ny = 2\nx+y\n";
+const DEFAULT_DOCUMENT: &str = "76.25+85+76+61+42\n24mm in inches\nx = 5\n\n\ny = 2\nx+y\n";
 
 // ---------------------------------------------------------------------------
-// Application
+// Menus and file sheets
 // ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MenuKind {
+    File,
+    Edit,
+    View,
+    Help,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SheetMode {
+    Open,
+    SaveAs,
+    Export,
+}
+
+#[derive(Clone)]
+enum MenuAction {
+    New,
+    Open,
+    Save,
+    SaveAs,
+    Export,
+    Quit,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+    CopyTotal,
+    Precision(usize),
+    ToggleOnTop,
+    About,
+}
+
+struct MenuEntry {
+    action: Option<MenuAction>,
+    label: String,
+    shortcut: String,
+    checked: bool,
+    separator: bool,
+}
+
+impl MenuEntry {
+    fn item(action: MenuAction, label: &str, shortcut: &str) -> Self {
+        Self {
+            action: Some(action),
+            label: label.to_string(),
+            shortcut: shortcut.to_string(),
+            checked: false,
+            separator: false,
+        }
+    }
+
+    fn checked(action: MenuAction, label: &str, checked: bool) -> Self {
+        Self {
+            action: Some(action),
+            label: label.to_string(),
+            shortcut: String::new(),
+            checked,
+            separator: false,
+        }
+    }
+
+    fn rule() -> Self {
+        Self {
+            action: None,
+            label: String::new(),
+            shortcut: String::new(),
+            checked: false,
+            separator: true,
+        }
+    }
+}
+
+struct FileSheet {
+    mode: SheetMode,
+    path: String,
+    error: Option<String>,
+    focus: bool,
+}
 
 struct NumiApp {
     content: String,
     evaluated_content: String,
     eval: DocumentEval,
     precision: usize,
-    show_menu: bool,
     menu_opened_at: f64,
+    menu: Option<MenuKind>,
+    menu_anchor: Pos2,
+    file_sheet: Option<FileSheet>,
+    file_path: Option<PathBuf>,
+    saved_content: String,
+    always_on_top: bool,
+    show_about: bool,
     toast: Option<(String, f64)>,
     focus_editor: bool,
     screenshot: Option<PathBuf>,
@@ -71,8 +160,14 @@ impl NumiApp {
             evaluated_content: DEFAULT_DOCUMENT.to_string(),
             eval,
             precision: 4,
-            show_menu: false,
             menu_opened_at: 0.0,
+            menu: None,
+            menu_anchor: Pos2::ZERO,
+            file_sheet: None,
+            file_path: None,
+            saved_content: DEFAULT_DOCUMENT.to_string(),
+            always_on_top: false,
+            show_about: false,
             toast: None,
             focus_editor: true,
             screenshot,
@@ -176,7 +271,7 @@ impl NumiApp {
         ui.painter().text(
             Pos2::new(rect.center().x, cy),
             Align2::CENTER_CENTER,
-            "Numi",
+            APP_NAME,
             FontId::proportional(13.0),
             MUTED,
         );
@@ -184,7 +279,9 @@ impl NumiApp {
         // Right-hand icons: plus (new) and menu.
         let plus_center = Pos2::new(rect.right() - 41.0, cy);
         let plus_hit = Rect::from_center_size(plus_center, Vec2::splat(28.0));
-        let plus_resp = ui.interact(plus_hit, Id::unique("new_doc"), Sense::click());
+        let plus_resp = ui
+            .interact(plus_hit, Id::unique("new_doc"), Sense::click())
+            .on_hover_text("Add calculation");
         let plus_color = if plus_resp.hovered() { TEXT } else { MUTED };
         let p = ui.painter();
         p.line_segment(
@@ -202,15 +299,14 @@ impl NumiApp {
             Stroke::new(1.5, plus_color),
         );
         if plus_resp.clicked() {
-            self.content.clear();
-            self.evaluated_content.clear();
-            self.eval = evaluate_document("", self.precision);
-            self.focus_editor = true;
+            self.new_document();
         }
 
         let menu_center = Pos2::new(rect.right() - 17.0, cy);
         let menu_hit = Rect::from_center_size(menu_center, Vec2::splat(28.0));
-        let menu_resp = ui.interact(menu_hit, Id::unique("menu_button"), Sense::click());
+        let menu_resp = ui
+            .interact(menu_hit, Id::unique("menu_button"), Sense::click())
+            .on_hover_text("All calculations");
         let menu_color = if menu_resp.hovered() { TEXT } else { MUTED };
         let p = ui.painter();
         for i in -1..=1 {
@@ -224,10 +320,15 @@ impl NumiApp {
             );
         }
         if menu_resp.clicked() {
-            self.show_menu = !self.show_menu;
-            if self.show_menu {
-                self.menu_opened_at = ctx.input(|i| i.time);
-            }
+            self.menu = if self.menu == Some(MenuKind::File) {
+                None
+            } else {
+                Some(MenuKind::File)
+            };
+            self.menu_anchor = Pos2::new(
+                (menu_center.x - 250.0).max(8.0),
+                (rect.bottom() + 4.0).min(ctx.content_rect().bottom() - 340.0),
+            );
         }
     }
 
@@ -235,42 +336,58 @@ impl NumiApp {
         let rect = ui.max_rect();
         let cy = rect.center().y;
 
-        // Gear: a small ring with spokes.
-        let gear_center = Pos2::new(rect.left() + 15.0, cy);
-        let gear_hit = Rect::from_center_size(gear_center, Vec2::splat(28.0));
-        let gear_resp = ui.interact(gear_hit, Id::unique("gear"), Sense::click());
-        let gear_color = if gear_resp.hovered() { TEXT } else { DIM };
+        // Gear: a fine-toothed ring with three spokes and a hollow hub, drawn
+        // to the size and position of the reference app's settings control.
+        let gear_center = Pos2::new(rect.left() + 19.0, cy);
+        let gear_hit = Rect::from_center_size(gear_center, Vec2::splat(30.0));
+        let gear_resp = ui
+            .interact(gear_hit, Id::unique("gear"), Sense::click())
+            .on_hover_text("Settings");
+        let control_color = Color32::from_rgb(77, 78, 81);
+        let gear_color = if gear_resp.hovered() {
+            TEXT
+        } else {
+            control_color
+        };
         let p = ui.painter();
-        p.circle_stroke(gear_center, 7.0, Stroke::new(1.2, gear_color));
-        p.circle_filled(gear_center, 2.0, gear_color);
-        for i in 0..8 {
-            let a = std::f32::consts::TAU * i as f32 / 8.0;
-            let from = Pos2::new(gear_center.x + a.cos() * 7.5, gear_center.y + a.sin() * 7.5);
-            let to = Pos2::new(
-                gear_center.x + a.cos() * 10.0,
-                gear_center.y + a.sin() * 10.0,
-            );
-            p.line_segment([from, to], Stroke::new(1.2, gear_color));
+        p.circle_stroke(gear_center, 5.6, Stroke::new(1.4, gear_color));
+        for i in 0..16 {
+            let a = std::f32::consts::TAU * i as f32 / 16.0;
+            let from = Pos2::new(gear_center.x + a.cos() * 6.2, gear_center.y + a.sin() * 6.2);
+            let to = Pos2::new(gear_center.x + a.cos() * 7.9, gear_center.y + a.sin() * 7.9);
+            p.line_segment([from, to], Stroke::new(1.3, gear_color));
         }
+        for i in 0..3 {
+            let a = std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * i as f32 / 3.0;
+            let from = Pos2::new(gear_center.x + a.cos() * 2.3, gear_center.y + a.sin() * 2.3);
+            let to = Pos2::new(gear_center.x + a.cos() * 5.6, gear_center.y + a.sin() * 5.6);
+            p.line_segment([from, to], Stroke::new(1.3, gear_color));
+        }
+        p.circle_stroke(gear_center, 2.0, Stroke::new(1.3, gear_color));
         if gear_resp.clicked() {
-            self.show_menu = !self.show_menu;
-            if self.show_menu {
-                self.menu_opened_at = ctx.input(|i| i.time);
-            }
+            self.menu = if self.menu == Some(MenuKind::View) {
+                None
+            } else {
+                Some(MenuKind::View)
+            };
+            self.menu_anchor = Pos2::new(
+                (rect.right() - 262.0).max(8.0),
+                (rect.top() - 300.0).max(8.0),
+            );
         }
 
         // The pill from the reference app.  It keeps the same shape and
         // position; this build simply has nothing to activate.
-        let pill = Rect::from_center_size(Pos2::new(rect.left() + 59.0, cy), Vec2::new(60.0, 24.0));
+        let pill = Rect::from_center_size(Pos2::new(rect.left() + 66.0, cy), Vec2::new(62.0, 19.0));
         let pill_resp = ui.interact(pill, Id::unique("activate"), Sense::click());
         let pill_stroke = if pill_resp.hovered() {
             Stroke::new(1.0, MUTED)
         } else {
-            Stroke::new(1.0, Color32::from_rgb(84, 84, 82))
+            Stroke::new(1.0, control_color)
         };
         ui.painter().rect(
             pill,
-            CornerRadius::same(12),
+            CornerRadius::same(9),
             BG,
             pill_stroke,
             egui::StrokeKind::Inside,
@@ -279,8 +396,12 @@ impl NumiApp {
             pill.center(),
             Align2::CENTER_CENTER,
             "Activate",
-            FontId::proportional(12.0),
-            if pill_resp.hovered() { MUTED } else { DIM },
+            FontId::proportional(14.0),
+            if pill_resp.hovered() {
+                Color32::from_rgb(110, 111, 114)
+            } else {
+                Color32::from_rgb(84, 85, 88)
+            },
         );
         if pill_resp.clicked() {
             self.show_toast(ctx, "This local build needs no activation.");
@@ -295,34 +416,50 @@ impl NumiApp {
             rect.center(),
             Align2::CENTER_CENTER,
             total_text,
-            FontId::proportional(13.5),
+            FontId::proportional(13.9),
             Color32::from_rgb(90, 90, 88),
         );
+        let total_resp = ui
+            .interact(
+                Rect::from_center_size(rect.center(), Vec2::new(160.0, 24.0)),
+                Id::unique("total_text"),
+                Sense::click(),
+            )
+            .on_hover_text("Click to copy");
+        if total_resp.clicked() {
+            self.copy_total(ctx);
+        }
 
         // Arrow: copy the total.
-        let arrow_center = Pos2::new(rect.right() - 20.0, cy);
-        let arrow_hit = Rect::from_center_size(arrow_center, Vec2::splat(30.0));
-        let arrow_resp = ui.interact(arrow_hit, Id::unique("copy_total"), Sense::click());
-        let arrow_color = if arrow_resp.hovered() { TEXT } else { DIM };
+        let arrow_center = Pos2::new(rect.right() - 15.5, cy);
+        let arrow_hit = Rect::from_center_size(arrow_center, Vec2::splat(34.0));
+        let arrow_resp = ui
+            .interact(arrow_hit, Id::unique("copy_total"), Sense::click())
+            .on_hover_text("Copy to Clipboard");
+        let arrow_color = if arrow_resp.hovered() {
+            TEXT
+        } else {
+            control_color
+        };
         let p = ui.painter();
         p.line_segment(
             [
-                Pos2::new(arrow_center.x - 10.0, arrow_center.y),
-                Pos2::new(arrow_center.x + 8.0, arrow_center.y),
+                Pos2::new(arrow_center.x - 11.0, arrow_center.y),
+                Pos2::new(arrow_center.x + 9.5, arrow_center.y),
             ],
             Stroke::new(1.5, arrow_color),
         );
         p.line_segment(
             [
-                Pos2::new(arrow_center.x + 2.0, arrow_center.y - 6.0),
-                Pos2::new(arrow_center.x + 8.0, arrow_center.y),
+                Pos2::new(arrow_center.x + 2.5, arrow_center.y - 7.0),
+                Pos2::new(arrow_center.x + 9.5, arrow_center.y),
             ],
             Stroke::new(1.5, arrow_color),
         );
         p.line_segment(
             [
-                Pos2::new(arrow_center.x + 2.0, arrow_center.y + 6.0),
-                Pos2::new(arrow_center.x + 8.0, arrow_center.y),
+                Pos2::new(arrow_center.x + 2.5, arrow_center.y + 7.0),
+                Pos2::new(arrow_center.x + 9.5, arrow_center.y),
             ],
             Stroke::new(1.5, arrow_color),
         );
@@ -353,7 +490,7 @@ impl NumiApp {
             .show(ui, |ui| {
                 ui.set_min_width(full.width());
                 ui.set_min_height(full.height());
-                ui.add_space(16.0);
+                ui.add_space(9.0);
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     ui.add_space(PAD_LEFT);
@@ -366,6 +503,7 @@ impl NumiApp {
                                 ui.fonts_mut(|f| f.layout_job(job))
                             };
                         let out = egui::TextEdit::multiline(&mut self.content)
+                            .id(Id::unique(EDITOR_ID))
                             .font(font.clone())
                             .text_color(TEXT)
                             .frame(Frame::NONE)
@@ -434,86 +572,615 @@ impl NumiApp {
     // Overlays
     // -----------------------------------------------------------------------
 
-    fn menus(&mut self, ctx: &egui::Context) {
-        if !self.show_menu {
-            return;
+    fn new_document(&mut self) {
+        self.content.clear();
+        self.evaluated_content.clear();
+        self.eval = evaluate_document("", self.precision);
+        self.file_path = None;
+        self.saved_content.clear();
+        self.focus_editor = true;
+        self.file_sheet = None;
+        self.menu = None;
+    }
+
+    fn document_name(&self) -> String {
+        let name = self
+            .file_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Untitled".to_string());
+        if self.content != self.saved_content {
+            format!("{name} •")
+        } else {
+            name
         }
-        let screen = ctx.content_rect();
-        let pos = Pos2::new(screen.right() - 208.0, 52.0);
-        let mut close = false;
-        egui::Area::new(Id::unique("app_menu"))
-            .fixed_pos(pos)
+    }
+
+    fn suggested_path(&self, mode: SheetMode) -> String {
+        if let Some(path) = &self.file_path {
+            if mode != SheetMode::Export {
+                return path.to_string_lossy().to_string();
+            }
+        }
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let documents = home.join("Documents");
+        let folder = if documents.is_dir() { documents } else { home };
+        let name = match mode {
+            SheetMode::Open => "calculations.txt",
+            SheetMode::SaveAs => "calculations.txt",
+            SheetMode::Export => "calculations.txt",
+        };
+        folder.join(name).to_string_lossy().to_string()
+    }
+
+    fn open_sheet(&mut self, mode: SheetMode) {
+        self.file_sheet = Some(FileSheet {
+            mode,
+            path: self.suggested_path(mode),
+            error: None,
+            focus: true,
+        });
+        self.menu = None;
+    }
+
+    fn save(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.file_path.clone() else {
+            self.open_sheet(SheetMode::SaveAs);
+            return;
+        };
+        match std::fs::write(&path, self.content.as_bytes()) {
+            Ok(()) => {
+                self.saved_content = self.content.clone();
+                self.show_toast(ctx, format!("Saved {}", path.display()));
+            }
+            Err(err) => self.show_toast(ctx, format!("Could not save: {err}")),
+        }
+    }
+
+    fn apply_file_sheet(&mut self, sheet: &FileSheet) -> Result<String, String> {
+        let path = expand_path(&sheet.path);
+        if sheet.path.trim().is_empty() {
+            return Err("Type a file path first.".to_string());
+        }
+        match sheet.mode {
+            SheetMode::Open => {
+                let mut text = std::fs::read_to_string(&path)
+                    .map_err(|err| format!("Could not open {}: {err}", path.display()))?;
+                if let Some(stripped) = text.strip_prefix('\u{feff}') {
+                    text = stripped.to_string();
+                }
+                self.content = text.clone();
+                self.saved_content = text;
+                self.file_path = Some(path.clone());
+                self.evaluated_content.clear();
+                self.eval = evaluate_document(&self.content, self.precision);
+                self.focus_editor = true;
+                Ok(format!("Opened {}", path.display()))
+            }
+            SheetMode::SaveAs => {
+                if let Some(parent) = path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                }
+                std::fs::write(&path, self.content.as_bytes())
+                    .map_err(|err| format!("Could not save {}: {err}", path.display()))?;
+                self.file_path = Some(path.clone());
+                self.saved_content = self.content.clone();
+                self.focus_editor = true;
+                Ok(format!("Saved {}", path.display()))
+            }
+            SheetMode::Export => {
+                if let Some(parent) = path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                }
+                std::fs::write(&path, self.content.as_bytes())
+                    .map_err(|err| format!("Could not export {}: {err}", path.display()))?;
+                self.focus_editor = true;
+                Ok(format!("Exported {}", path.display()))
+            }
+        }
+    }
+
+    fn perform(&mut self, action: MenuAction, ctx: &egui::Context) {
+        match action {
+            MenuAction::New => self.new_document(),
+            MenuAction::Open => self.open_sheet(SheetMode::Open),
+            MenuAction::Save => self.save(ctx),
+            MenuAction::SaveAs => self.open_sheet(SheetMode::SaveAs),
+            MenuAction::Export => self.open_sheet(SheetMode::Export),
+            MenuAction::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
+            MenuAction::Cut => self.edit_copy(ctx, true),
+            MenuAction::Copy => self.edit_copy(ctx, false),
+            MenuAction::Paste => self.edit_paste(ctx),
+            MenuAction::SelectAll => self.select_all(ctx),
+            MenuAction::CopyTotal => self.copy_total(ctx),
+            MenuAction::Precision(value) => {
+                self.precision = value;
+                self.evaluated_content.clear();
+                self.re_evaluate();
+            }
+            MenuAction::ToggleOnTop => {
+                self.always_on_top = !self.always_on_top;
+                ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if self.always_on_top {
+                    WindowLevel::AlwaysOnTop
+                } else {
+                    WindowLevel::Normal
+                }));
+            }
+            MenuAction::About => self.show_about = true,
+        }
+    }
+
+    fn menu_entries(&self, kind: MenuKind) -> Vec<MenuEntry> {
+        match kind {
+            MenuKind::File => vec![
+                MenuEntry::item(MenuAction::New, "New Calculation", "⌘N"),
+                MenuEntry::item(MenuAction::Open, "Open…", "⌘O"),
+                MenuEntry::rule(),
+                MenuEntry::item(MenuAction::Save, "Save", "⌘S"),
+                MenuEntry::item(MenuAction::SaveAs, "Save As…", "⇧⌘S"),
+                MenuEntry::item(MenuAction::Export, "Export as Text…", ""),
+                MenuEntry::rule(),
+                MenuEntry::item(MenuAction::Quit, "Quit num-craft", "⌘Q"),
+            ],
+            MenuKind::Edit => vec![
+                MenuEntry::item(MenuAction::Cut, "Cut", "⌘X"),
+                MenuEntry::item(MenuAction::Copy, "Copy", "⌘C"),
+                MenuEntry::item(MenuAction::Paste, "Paste", "⌘V"),
+                MenuEntry::item(MenuAction::SelectAll, "Select All", "⌘A"),
+                MenuEntry::rule(),
+                MenuEntry::item(MenuAction::CopyTotal, "Copy Total", ""),
+            ],
+            MenuKind::View => {
+                let mut entries = vec![
+                    MenuEntry::checked(
+                        MenuAction::Precision(2),
+                        "2 decimal places",
+                        self.precision == 2,
+                    ),
+                    MenuEntry::checked(
+                        MenuAction::Precision(4),
+                        "4 decimal places",
+                        self.precision == 4,
+                    ),
+                    MenuEntry::checked(
+                        MenuAction::Precision(6),
+                        "6 decimal places",
+                        self.precision == 6,
+                    ),
+                    MenuEntry::checked(
+                        MenuAction::Precision(8),
+                        "8 decimal places",
+                        self.precision == 8,
+                    ),
+                    MenuEntry::rule(),
+                ];
+                entries.push(MenuEntry::checked(
+                    MenuAction::ToggleOnTop,
+                    "Always on Top",
+                    self.always_on_top,
+                ));
+                entries
+            }
+            MenuKind::Help => vec![MenuEntry::item(MenuAction::About, "About num-craft", "")],
+        }
+    }
+
+    fn menu_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let rect = ui.max_rect();
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 1.0;
+            ui.add_space(10.0);
+            for (kind, label) in [
+                (MenuKind::File, "File"),
+                (MenuKind::Edit, "Edit"),
+                (MenuKind::View, "View"),
+                (MenuKind::Help, "Help"),
+            ] {
+                let selected = self.menu == Some(kind);
+                let width = 22.0 + label.chars().count() as f32 * 6.6;
+                let (row, response) =
+                    ui.allocate_exact_size(Vec2::new(width, 21.0), Sense::click());
+                if selected || response.hovered() {
+                    ui.painter().rect_filled(
+                        row,
+                        CornerRadius::same(5),
+                        if selected {
+                            Color32::from_rgb(54, 56, 60)
+                        } else {
+                            Color32::from_rgb(47, 49, 52)
+                        },
+                    );
+                }
+                ui.painter().text(
+                    row.center(),
+                    Align2::CENTER_CENTER,
+                    label,
+                    FontId::proportional(12.0),
+                    if selected {
+                        TEXT
+                    } else {
+                        Color32::from_rgb(176, 180, 182)
+                    },
+                );
+                if response.clicked() {
+                    self.menu = if selected { None } else { Some(kind) };
+                    self.menu_anchor = row.left_bottom() + Vec2::new(0.0, 3.0);
+                    self.menu_opened_at = ctx.input(|i| i.time);
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(14.0);
+                ui.label(
+                    RichText::new(self.document_name())
+                        .size(11.0)
+                        .color(Color32::from_rgb(96, 99, 101)),
+                );
+            });
+        });
+        ui.painter().line_segment(
+            [
+                Pos2::new(rect.left() + 10.0, rect.bottom() - 0.5),
+                Pos2::new(rect.right() - 10.0, rect.bottom() - 0.5),
+            ],
+            Stroke::new(1.0, Color32::from_rgb(41, 42, 46)),
+        );
+    }
+
+    fn menu_popup(&mut self, ctx: &egui::Context) {
+        let Some(kind) = self.menu else {
+            return;
+        };
+        let entries = self.menu_entries(kind);
+        let mut chosen = None;
+        let area = egui::Area::new(Id::unique(("menu_popup", kind as u8)))
+            .fixed_pos(self.menu_anchor)
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 Frame::NONE
                     .fill(MENU_BG)
-                    .stroke(Stroke::new(1.0, Color32::from_rgb(60, 63, 65)))
+                    .stroke(Stroke::new(1.0, Color32::from_rgb(62, 65, 68)))
                     .corner_radius(8)
-                    .inner_margin(Margin::same(8))
+                    .inner_margin(Margin::symmetric(5, 5))
                     .show(ui, |ui| {
-                        ui.set_width(184.0);
-                        let item = |ui: &mut egui::Ui, label: &str| -> bool {
-                            ui.add(
-                                egui::Button::new(RichText::new(label).color(TEXT).size(13.0))
-                                    .frame(false)
-                                    .min_size(Vec2::new(168.0, 27.0)),
-                            )
-                            .clicked()
-                        };
-                        if item(ui, "Copy total") {
-                            self.copy_total(ctx);
-                            close = true;
-                        }
-                        if item(ui, "Copy all") {
-                            ctx.copy_text(self.content.clone());
-                            self.show_toast(ctx, "Document copied");
-                            close = true;
-                        }
-                        if item(ui, "Clear document") {
-                            self.content.clear();
-                            self.evaluated_content.clear();
-                            self.eval = evaluate_document("", self.precision);
-                            self.focus_editor = true;
-                            close = true;
-                        }
-                        ui.separator();
-                        ui.label(RichText::new("Precision").color(DIM).size(11.0));
-                        for value in [2usize, 4, 6, 8] {
-                            let label = if value == self.precision {
-                                format!("✓ {value} decimals")
-                            } else {
-                                format!("   {value} decimals")
-                            };
-                            if item(ui, &label) {
-                                self.precision = value;
-                                self.evaluated_content.clear();
-                                self.re_evaluate();
-                                close = true;
+                        ui.set_width(252.0);
+                        for entry in &entries {
+                            if entry.separator {
+                                let (rule, _) =
+                                    ui.allocate_exact_size(Vec2::new(252.0, 8.0), Sense::hover());
+                                ui.painter().line_segment(
+                                    [
+                                        Pos2::new(rule.left() + 8.0, rule.center().y),
+                                        Pos2::new(rule.right() - 8.0, rule.center().y),
+                                    ],
+                                    Stroke::new(1.0, Color32::from_rgb(58, 61, 64)),
+                                );
+                                continue;
+                            }
+                            let (row, response) =
+                                ui.allocate_exact_size(Vec2::new(252.0, 25.0), Sense::click());
+                            if response.hovered() {
+                                ui.painter().rect_filled(
+                                    row.shrink2(Vec2::new(1.0, 1.0)),
+                                    CornerRadius::same(5),
+                                    Color32::from_rgb(52, 55, 59),
+                                );
+                            }
+                            if entry.checked {
+                                ui.painter().text(
+                                    Pos2::new(row.left() + 12.0, row.center().y),
+                                    Align2::LEFT_CENTER,
+                                    "✓",
+                                    FontId::proportional(12.0),
+                                    GREEN,
+                                );
+                            }
+                            ui.painter().text(
+                                Pos2::new(row.left() + 27.0, row.center().y),
+                                Align2::LEFT_CENTER,
+                                &entry.label,
+                                FontId::proportional(12.5),
+                                TEXT,
+                            );
+                            if !entry.shortcut.is_empty() {
+                                ui.painter().text(
+                                    Pos2::new(row.right() - 12.0, row.center().y),
+                                    Align2::RIGHT_CENTER,
+                                    &entry.shortcut,
+                                    FontId::proportional(11.0),
+                                    Color32::from_rgb(112, 115, 117),
+                                );
+                            }
+                            if response.clicked() {
+                                chosen = Some(entry.action.clone());
                             }
                         }
-                        ui.separator();
-                        ui.label(
-                            RichText::new("A local Numi-style calculator")
-                                .color(DIM)
-                                .size(11.0),
-                        );
                     });
             });
-        if close {
-            self.show_menu = false;
-        } else {
-            let now = ctx.input(|i| i.time);
-            if now - self.menu_opened_at > 0.12 && ctx.input(|i| i.pointer.any_click()) {
-                // Clicking outside the little panel dismisses it.
-                let rect = Rect::from_min_size(pos, Vec2::new(200.0, 300.0));
-                if !ctx
-                    .pointer_latest_pos()
-                    .map(|p| rect.contains(p))
-                    .unwrap_or(false)
-                {
-                    self.show_menu = false;
+
+        if let Some(action) = chosen.flatten() {
+            self.menu = None;
+            self.perform(action, ctx);
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        if now - self.menu_opened_at > 0.12 && ctx.input(|i| i.pointer.any_click()) {
+            if let Some(pos) = ctx.pointer_latest_pos() {
+                if !area.response.rect.contains(pos) {
+                    self.menu = None;
                 }
             }
+        }
+    }
+
+    fn file_sheet_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut sheet) = self.file_sheet.take() else {
+            return;
+        };
+        let (title, hint, confirm_label) = match sheet.mode {
+            SheetMode::Open => (
+                "Open a calculation",
+                "Type the full path of a text file.",
+                "Open",
+            ),
+            SheetMode::SaveAs => (
+                "Save calculation",
+                "Type where the document should be saved.",
+                "Save",
+            ),
+            SheetMode::Export => (
+                "Export as text",
+                "Write a plain-text copy without changing the open document.",
+                "Export",
+            ),
+        };
+        let mut close = false;
+        let mut confirm = false;
+        egui::Window::new(title)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .collapsible(false)
+            .resizable(false)
+            .movable(false)
+            .title_bar(false)
+            .frame(
+                Frame::NONE
+                    .fill(Color32::from_rgb(38, 39, 43))
+                    .stroke(Stroke::new(1.0, Color32::from_rgb(62, 65, 68)))
+                    .corner_radius(10)
+                    .inner_margin(Margin::same(16)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                ui.label(RichText::new(title).size(14.0).color(TEXT));
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(hint)
+                        .size(11.5)
+                        .color(Color32::from_rgb(130, 133, 135)),
+                );
+                ui.add_space(8.0);
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut sheet.path)
+                        .id(Id::unique("file-path-field"))
+                        .font(FontId::monospace(12.0))
+                        .desired_width(408.0)
+                        .margin(Margin::symmetric(8, 6)),
+                );
+                if sheet.focus {
+                    response.request_focus();
+                    sheet.focus = false;
+                }
+                if let Some(error) = &sheet.error {
+                    ui.add_space(5.0);
+                    ui.label(RichText::new(error).size(11.0).color(ERROR));
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new(confirm_label).color(TEXT).size(12.0))
+                                .fill(Color32::from_rgb(52, 60, 66))
+                                .min_size(Vec2::new(74.0, 25.0)),
+                        )
+                        .clicked()
+                    {
+                        confirm = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("Cancel").color(MUTED).size(12.0))
+                                .frame(false)
+                                .min_size(Vec2::new(62.0, 25.0)),
+                        )
+                        .clicked()
+                    {
+                        close = true;
+                    }
+                    if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        confirm = true;
+                    }
+                });
+            });
+
+        if close {
+            self.focus_editor = true;
+            return;
+        }
+        if confirm {
+            match self.apply_file_sheet(&sheet) {
+                Ok(message) => {
+                    self.show_toast(ctx, message);
+                    self.focus_editor = true;
+                }
+                Err(error) => {
+                    sheet.error = Some(error);
+                    self.file_sheet = Some(sheet);
+                }
+            }
+        } else {
+            self.file_sheet = Some(sheet);
+        }
+    }
+
+    fn about_ui(&mut self, ctx: &egui::Context) {
+        if !self.show_about {
+            return;
+        }
+        let mut close = false;
+        egui::Window::new("About num-craft")
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .collapsible(false)
+            .resizable(false)
+            .movable(false)
+            .title_bar(false)
+            .frame(
+                Frame::NONE
+                    .fill(Color32::from_rgb(38, 39, 43))
+                    .stroke(Stroke::new(1.0, Color32::from_rgb(62, 65, 68)))
+                    .corner_radius(10)
+                    .inner_margin(Margin::same(18)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(330.0);
+                ui.label(RichText::new("num-craft").size(19.0).color(TEXT));
+                ui.label(
+                    RichText::new("A fast text calculator with inline results.")
+                        .size(12.0)
+                        .color(Color32::from_rgb(140, 143, 145)),
+                );
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new(
+                        "Every line calculates as you type. Variables carry down the page, \
+                         sum adds the lines above, and units convert with “in”.",
+                    )
+                    .size(11.5)
+                    .color(Color32::from_rgb(174, 177, 179)),
+                );
+                ui.add_space(10.0);
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new("Close").color(TEXT).size(12.0))
+                            .fill(Color32::from_rgb(52, 60, 66))
+                            .min_size(Vec2::new(68.0, 25.0)),
+                    )
+                    .clicked()
+                {
+                    close = true;
+                }
+            });
+        if close {
+            self.show_about = false;
+        }
+    }
+
+    fn selection_chars(&self, ctx: &egui::Context) -> Option<(usize, usize)> {
+        let state = egui::text_edit::TextEditState::load(ctx, Id::unique(EDITOR_ID))?;
+        let range = state.cursor.char_range()?;
+        let [start, end] = range.sorted_cursors();
+        Some((start.index.0, end.index.0))
+    }
+
+    fn edit_copy(&mut self, ctx: &egui::Context, cut: bool) {
+        let Some((start, end)) = self.selection_chars(ctx) else {
+            if cut {
+                return;
+            }
+            ctx.copy_text(self.content.clone());
+            self.show_toast(ctx, "Document copied");
+            return;
+        };
+        if start == end {
+            if cut {
+                return;
+            }
+            ctx.copy_text(self.content.clone());
+            self.show_toast(ctx, "Document copied");
+            return;
+        }
+        let text: String = self.content.chars().skip(start).take(end - start).collect();
+        ctx.copy_text(text);
+        if cut {
+            let byte_start = char_to_byte(&self.content, start);
+            let byte_end = char_to_byte(&self.content, end);
+            self.content.replace_range(byte_start..byte_end, "");
+            self.evaluated_content.clear();
+            self.focus_editor = true;
+            self.show_toast(ctx, "Cut");
+        }
+    }
+
+    fn edit_paste(&mut self, ctx: &egui::Context) {
+        let Some(text) = system_clipboard() else {
+            self.show_toast(ctx, "Nothing to paste");
+            return;
+        };
+        if text.is_empty() {
+            return;
+        }
+        let count = self.content.chars().count();
+        let (start, end) = self.selection_chars(ctx).unwrap_or((count, count));
+        let byte_start = char_to_byte(&self.content, start);
+        let byte_end = char_to_byte(&self.content, end);
+        self.content.replace_range(byte_start..byte_end, &text);
+        self.evaluated_content.clear();
+        self.focus_editor = true;
+    }
+
+    fn select_all(&mut self, ctx: &egui::Context) {
+        let id = Id::unique(EDITOR_ID);
+        if let Some(mut state) = egui::text_edit::TextEditState::load(ctx, id) {
+            state
+                .cursor
+                .set_char_range(Some(CCursorRange::select_all_str(&self.content)));
+            state.store(ctx, id);
+        }
+        ctx.memory_mut(|m| m.request_focus(id));
+    }
+
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if self.file_sheet.is_some() {
+                self.file_sheet = None;
+                self.focus_editor = true;
+            } else if self.show_about {
+                self.show_about = false;
+            } else {
+                self.menu = None;
+            }
+        }
+        if self.file_sheet.is_some() {
+            return;
+        }
+        let command = egui::Modifiers::COMMAND;
+        let (new, open, save_as, save, quit) = ctx.input_mut(|i| {
+            (
+                i.consume_key(command, egui::Key::N),
+                i.consume_key(command, egui::Key::O),
+                i.consume_key(command | egui::Modifiers::SHIFT, egui::Key::S),
+                i.consume_key(command, egui::Key::S),
+                i.consume_key(command, egui::Key::Q),
+            )
+        });
+        if new {
+            self.new_document();
+        }
+        if open {
+            self.open_sheet(SheetMode::Open);
+        }
+        if save_as {
+            self.open_sheet(SheetMode::SaveAs);
+        } else if save {
+            self.save(ctx);
+        }
+        if quit {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
         }
     }
 
@@ -554,6 +1221,7 @@ impl eframe::App for NumiApp {
         self.re_evaluate();
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
+        self.handle_shortcuts(ctx);
 
         // One rounded card fills the whole window; the panels above it are
         // transparent so the corners can show the desktop through.
@@ -566,6 +1234,12 @@ impl eframe::App for NumiApp {
             .frame(Frame::NONE)
             .show(ui, |ui| self.title_bar(ui, ctx));
 
+        egui::Panel::top("menu_bar")
+            .show_separator_line(false)
+            .exact_size(MENU_H)
+            .frame(Frame::NONE)
+            .show(ui, |ui| self.menu_bar(ui, ctx));
+
         egui::Panel::bottom("bottom_bar")
             .show_separator_line(false)
             .exact_size(BOTTOM_H)
@@ -576,7 +1250,9 @@ impl eframe::App for NumiApp {
             .frame(Frame::NONE)
             .show(ui, |ui| self.editor(ui, ctx));
 
-        self.menus(ctx);
+        self.menu_popup(ctx);
+        self.file_sheet_ui(ctx);
+        self.about_ui(ctx);
         self.toast(ctx);
 
         if self.screenshot.is_some() {
@@ -773,6 +1449,52 @@ fn configure_style(ctx: &egui::Context) {
     });
 }
 
+fn char_to_byte(text: &str, char_index: usize) -> usize {
+    text.char_indices()
+        .nth(char_index)
+        .map(|(byte, _)| byte)
+        .unwrap_or(text.len())
+}
+
+fn expand_path(input: &str) -> PathBuf {
+    let trimmed = input.trim();
+    if trimmed == "~" {
+        return std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+    }
+    if let Some(rest) = trimmed.strip_prefix("~/") {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join(rest);
+        }
+    }
+    PathBuf::from(trimmed)
+}
+
+#[cfg(target_os = "macos")]
+fn system_clipboard() -> Option<String> {
+    let output = std::process::Command::new("pbpaste").output().ok()?;
+    String::from_utf8(output.stdout).ok()
+}
+
+#[cfg(target_os = "windows")]
+fn system_clipboard() -> Option<String> {
+    let output = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command", "Get-Clipboard"])
+        .output()
+        .ok()?;
+    String::from_utf8(output.stdout).ok()
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn system_clipboard() -> Option<String> {
+    let output = std::process::Command::new("xclip")
+        .args(["-selection", "clipboard", "-o"])
+        .output()
+        .ok()?;
+    String::from_utf8(output.stdout).ok()
+}
+
 fn save_screenshot(path: &PathBuf, image: &egui::ColorImage) -> bool {
     let [w, h] = image.resolution();
     let mut bytes = Vec::with_capacity(w * h * 4);
@@ -830,7 +1552,7 @@ fn main() -> eframe::Result {
         .with_min_inner_size([430.0, 420.0])
         .with_decorations(false)
         .with_transparent(true)
-        .with_title("Numi");
+        .with_title(APP_NAME);
     if screenshot_mode {
         viewport = viewport.with_active(false);
         #[cfg(target_os = "windows")]
@@ -857,8 +1579,79 @@ fn main() -> eframe::Result {
     let _ = WindowLevel::Normal; // keep the enum imported on all platforms
 
     eframe::run_native(
-        "Numi",
+        APP_NAME,
         options,
         Box::new(move |cc| Ok(Box::new(NumiApp::new(cc, screenshot)))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_app() -> NumiApp {
+        NumiApp {
+            content: "x = 5\n".to_string(),
+            evaluated_content: String::new(),
+            eval: evaluate_document("x = 5\n", 4),
+            precision: 4,
+            menu_opened_at: 0.0,
+            menu: None,
+            menu_anchor: Pos2::ZERO,
+            file_sheet: None,
+            file_path: None,
+            saved_content: String::new(),
+            always_on_top: false,
+            show_about: false,
+            toast: None,
+            focus_editor: false,
+            screenshot: None,
+            screenshot_requested: false,
+            frames: 0,
+        }
+    }
+
+    #[test]
+    fn save_as_then_open_round_trip() {
+        let mut app = test_app();
+        let folder = std::env::temp_dir().join(format!("num-craft-test-{}", std::process::id()));
+        let path = folder.join("sums.txt");
+        let sheet = FileSheet {
+            mode: SheetMode::SaveAs,
+            path: path.to_string_lossy().to_string(),
+            error: None,
+            focus: false,
+        };
+        app.apply_file_sheet(&sheet).expect("save as should work");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "x = 5\n");
+        assert_eq!(app.file_path.as_ref(), Some(&path));
+        assert!(app.document_name().contains("sums.txt"));
+        assert!(!app.document_name().contains('•'));
+
+        app.content = "1+1\n".to_string();
+        assert!(app.document_name().contains('•'));
+
+        let open = FileSheet {
+            mode: SheetMode::Open,
+            path: path.to_string_lossy().to_string(),
+            error: None,
+            focus: false,
+        };
+        app.apply_file_sheet(&open).expect("open should work");
+        assert_eq!(app.content, "x = 5\n");
+        assert!(app.document_name().contains("sums.txt"));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn character_offsets_and_tilde_expansion() {
+        assert_eq!(char_to_byte("aé中z", 0), 0);
+        assert_eq!(char_to_byte("aé中z", 1), 1);
+        assert_eq!(char_to_byte("aé中z", 2), 3);
+        assert_eq!(char_to_byte("aé中z", 3), 6);
+        assert_eq!(char_to_byte("aé中z", 4), 7);
+        let expanded = expand_path("~/notes.txt");
+        assert!(expanded.to_string_lossy().ends_with("/notes.txt"));
+        assert!(!expanded.to_string_lossy().starts_with('~'));
+    }
 }

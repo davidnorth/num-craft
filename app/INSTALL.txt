@@ -1,21 +1,21 @@
-NUMI CLONE - HOW TO INSTALL AND USE
-===================================
+NUM-CRAFT - HOW TO INSTALL AND USE
+==================================
 
 Where the app is
 ----------------
 Inside this "app" folder there is a ready-to-use application called
 
-    Numi Clone.app
+    num-craft.app
 
 It is a normal macOS app: double-click it to calculate. It is deliberately
-named "Numi Clone" so that it can never replace the original Numi in your
+named "num-craft" so that it can never replace the original Numi in your
 Applications folder.
 
 Put it in Applications
 ----------------------
 Either:
 
-  * Drag "Numi Clone.app" onto your Applications folder in Finder, or
+  * Drag "num-craft.app" onto your Applications folder in Finder, or
   * Double-click "install.command". It copies the app to Applications and
     opens it for you.
 
@@ -36,9 +36,17 @@ A line containing "sum" (or "total") adds the results above it until a blank
 line. "average" / "avg" does the same and divides by the count. The bottom
 strip always shows the total for the whole document.
 
-Click the arrow at the bottom right to copy the total. The menu button at the
-top right changes the number of decimal places, copies the whole document or
-clears it.
+The File menu
+-------------
+New Calculation (Command-N) starts a blank page.
+Open (Command-O) and Save (Command-S) work with plain text files;
+Save As is Shift-Command-S. Export as Text writes a copy without changing the
+open document. Quit closes the app.
+
+The Edit menu has Cut, Copy, Paste, Select All and Copy Total. The View menu
+sets the number of decimal places and can keep the window on top. The name of
+the open file, and a dot when there are unsaved changes, sits at the right of
+the menu bar.
 
 Other things it understands: + - * / ^, parentheses, percentages
 ("20% of 30", "100 - 10%"), the sum/avg/prev keywords, square and cube roots,
@@ -48,4 +56,4 @@ temperature and speed units.
 Rebuilding after a change
 -------------------------
 Run "make-app.sh" in this folder. It compiles the Rust program and rebuilds
-"Numi Clone.app" here. "install.command" will install the fresh copy.
+"num-craft.app" here. "install.command" will install the fresh copy.
